@@ -118,8 +118,9 @@ def publication_day(source, title, now):
 
 def header_stage_label(key, label):
     text = cell(label)
-    if key == 'gamefaqs':
-        text = '<a href="https://vgcollect.com/search" target="_blank" rel="noopener noreferrer" style="color:inherit">' + text + '</a>'
+    url = {'api': 'https://bangumi.tv/game', 'gamefaqs': 'https://vgcollect.com/search'}.get(key)
+    if url:
+        text = '<a href="' + url + '" target="_blank" rel="noopener noreferrer" style="color:inherit">' + text + '</a>'
     return '<span class="stage-label" style="background:' + COLORS[key] + ';color:#000">' + text + '</span>'
 
 def adaptive_hit_header():

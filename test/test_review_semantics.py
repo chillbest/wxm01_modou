@@ -157,8 +157,10 @@ const input=d.children[0].children[2].children[0].children[0].children[1].childr
 def test_postgres_method_migration_uses_real_constraint_without_touching_business_data():
     from alembic.operations import Operations
     from alembic.migration import MigrationContext
-    from modou.web.service import engine_for, read_config
-    e=engine_for(read_config())
+    from sqlalchemy import create_engine
+    from modou.local_config import read_config
+    from test_gpc_schema import guarded_url
+    e=create_engine(guarded_url(read_config()), connect_args={"dbname": "modou_test", "connect_timeout": 8})
     with e.connect() as c:
         tx=c.begin()
         try:

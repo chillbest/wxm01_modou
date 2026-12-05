@@ -4,7 +4,9 @@ import uuid
 from ..bangumi import english_name, LocalDump, AnonymousAPI, ps_platforms
 from ..main_subject import MainSubjects
 from ..product_type import ProductTypes
-from .service import edit_row, refresh_review_state, hydrate_candidate, alias_bound
+from .service import (edit_row, refresh_review_state, hydrate_candidate, alias_bound, bind_product,
+                      SHARED_GPC_FIELDS)
+from .duplicates import AmbiguousProduct
 
 
 def candidates(row):
@@ -20,6 +22,8 @@ def save_manual_gamefaqs(batch, index, url, display_name, name_en=None):
     name = str(display_name or '').strip()
     if not name:
         raise ValueError('请输入外链display name')
+    row = batch['rows'][index]
+    product = hydrate_candidate({'outlink': url}, row['quote'].get('platform'))
     batch['rows'][index]['manual_gamefaqs'] = True
     edit_row(batch, index, {'final': {'outlink': url, 'display_name': name, 'bangumi_id': None}}, candidate_change=True)
     row = batch['rows'][index]
@@ -27,6 +31,8 @@ def save_manual_gamefaqs(batch, index, url, display_name, name_en=None):
     if name_en is not None:
         row['final']['name_en'] = name_en
     row['gpc_baseline'] = None
+    if product.get('gpc_id'):
+        bind_product(row, product, preserve=('name_zh', 'display_name'))
     row['gamefaqs_display_name'] = True
     row['manual_gamefaqs'] = True
     for key in ('candidate_lookup', 'candidate_main_resolution', 'candidate_type_resolution'):
@@ -89,18 +95,23 @@ def choose(batch, index, payload, resolved_candidate=None):
                           'manual_resolution': {'candidate': candidate}}, candidate_change=True)
     row.pop('manual_gamefaqs', None)
     row['manual_target'] = True
-    applied = {key: final[key] for key in ('bangumi_main', 'type', 'note', 'display_name')
+    applied = {key: final[key] for key in SHARED_GPC_FIELDS
                if key in final and 'final.' + key not in manual}
+    candidate_defaults = []
     if original_target:
-        manual.update('final.' + key for key in ('bangumi_main', 'type') if baseline.get(key) is not None)
+        candidate_defaults = ['final.' + key for key in ('bangumi_main', 'type')
+                              if baseline.get(key) is not None and 'final.' + key not in manual]
     token = uuid.uuid4().hex
     row['candidate_lookup'] = {'token': token, 'status': 'pending', 'protected_fields': sorted(manual),
+                               'candidate_defaults': candidate_defaults,
                                'applied_fields': applied, 'applied_quote': quote}
     return candidate, token, row['revision']
 
 
 def enrich(candidate, platform, dump_dir):
     candidate = hydrate_candidate(candidate, platform)
+    if candidate.get('gpc_id'):
+        return candidate, {'status': 'saved', 'main_id': candidate.get('bangumi_main')}, {'type': candidate.get('type')}
     if candidate.get('outlink'):
         # Existing saved main may be reused; no webpage request or AI on selection.
         main = {'status': 'saved' if candidate.get('bangumi_main') else 'unknown',
@@ -125,9 +136,13 @@ def complete(store, key, index, token, revision, candidate, dump_dir):
             store.write(batch)
             return
         platform = row['quote'].get('platform')
+    match_error = None
     try:
         candidate, main, types = enrich(candidate, platform, dump_dir)
         status = 'failed' if main.get('status') == 'failed' else 'done'
+    except AmbiguousProduct as exc:
+        candidate, main, types, status = {}, {}, {}, 'failed'
+        match_error = str(exc)
     except Exception:
         candidate, main, types, status = {}, {}, {}, 'failed'
     with store.lock:
@@ -138,24 +153,26 @@ def complete(store, key, index, token, revision, candidate, dump_dir):
         if row.get('revision') != revision or row.get('selected') or row.get('imported') or row.get('already_imported'):
             row['candidate_lookup']['status'] = 'superseded'
         else:
+            if match_error:
+                row['gpc_match_error'] = match_error
             # Fields inherited from the choice are not manual overrides. Keep
             # only the fields explicitly protected when this lookup started.
             protected = set(row['candidate_lookup'].get('protected_fields', []))
             applied = dict(row['candidate_lookup'].get('applied_fields', {}))
             if candidate.get('gpc_id'):
                 row['final']['gpc_id'] = candidate['gpc_id']
-                for field in ('name_zh', 'name_en', 'note', 'display_name'):
-                    if candidate.get(field) is not None and 'final.' + field not in protected:
+                for field in SHARED_GPC_FIELDS:
+                    if field in candidate and 'final.' + field not in protected:
                         # Keep the explicitly entered GameFAQs display name.
                         if row.get('gamefaqs_display_name') and field in ('name_zh', 'display_name'):
                             continue
                         row['final'][field] = candidate[field]
                         applied[field] = candidate[field]
-                from .service import GPC_FIELDS
-                row['gpc_baseline'] = {k: candidate.get(k) for k in GPC_FIELDS if k not in ('bangumi_id', 'outlink')}
-            if candidate.get('gpc_id') and 'bangumi_main' in candidate and candidate['bangumi_main'] is None and 'final.bangumi_main' not in protected:
-                row['final']['bangumi_main'] = None
-                row['main_explicit_null'] = True
+                row['gpc_baseline'] = {k: candidate.get(k) for k in SHARED_GPC_FIELDS}
+                if 'bangumi_main' in applied and 'final.bangumi_main' not in protected:
+                    row['main_explicit_null'] = row['final']['bangumi_main'] is None
+            else:
+                protected.update(row['candidate_lookup'].get('candidate_defaults', ()))
             for field, value in (('bangumi_main', main.get('main_id')), ('type', types.get('type'))):
                 if field == 'bangumi_main' and row.get('main_explicit_null'):
                     continue

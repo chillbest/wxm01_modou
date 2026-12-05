@@ -55,7 +55,7 @@ def test_blacklist_idempotency_refresh_provenance_and_no_quote(db):
         add_alias(conn, ' TEST ', batch())
         assert conn.scalar(select(func.count()).select_from(GameAlias)) == 1
         assert conn.scalar(select(GameAlias.gpc_id)) == -1
-        assert conn.scalar(select(DataSource.source_path).join(GameAlias, GameAlias.sources_id == DataSource.sources_id)) == 'uploads/test.txt'
+        assert conn.scalar(select(DataSource.file_name).join(GameAlias, GameAlias.sources_id == DataSource.sources_id)) == 'uploads/test.txt'
         draft = row(); draft['raw_name'] = 'test'
         draft['candidate_lookup'] = {'status': 'pending', 'token': 'old'}
         b = {'rows': [draft]}

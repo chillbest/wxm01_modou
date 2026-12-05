@@ -31,7 +31,7 @@ async function refresh(){
 }
 function batchLabel(batch){
  const count=batch.imported_count||0,total=Number.isInteger(batch.total_rows)?batch.total_rows:'解析中';
- const complete=batch.state==='ready'&&count>0&&count===total;
+ const complete=batch.fully_imported??(batch.state==='ready'&&count>0&&count===total);
  const state=complete?'完全入库'+count+'条':count?'入库'+count+'/'+total:({ready:'待审核',reviewable:'可审核',failed:'解析失败',queued:'排队中',parsing:'解析中'}[batch.state]||batch.state);
  return state+'：《'+(batch.display_filename||batch.filename)+'》';
 }
@@ -44,8 +44,39 @@ async function submitNote(button,input,url,options){
  }catch(error){status.textContent=error.message;}finally{button.disabled=false;}
 }
 document.querySelector('#upload').onsubmit=async e=>{
- e.preventDefault();const input=document.querySelector('#file'),data=new FormData();data.append('file',input.files[0]);
- await submitNote(document.querySelector('#parse'),input,'/api/upload',{method:'POST',headers:{'X-Modou-Review':'1'},body:data});
+ e.preventDefault();
+ const input=document.querySelector('#file'),button=document.querySelector('#parse'),status=document.querySelector('#status');
+ const files=Array.from(input.files);
+ if(button.disabled||!files.length)return;
+ button.disabled=input.disabled=true;
+ const failures=[];
+ try{
+  for(const [index,file] of files.entries()){
+   status.textContent='正在提交 '+(index+1)+'/'+files.length+'：'+file.name;
+   try{
+    const data=new FormData();
+    data.append('file',file);
+    const response=await fetch('/api/upload',{method:'POST',headers:{'X-Modou-Review':'1'},body:data});
+    if(!response.ok){
+     const result=await response.json().catch(()=>({}));
+     throw Error(typeof result.detail==='string'?result.detail:'提交失败');
+    }
+   }catch(error){
+    failures.push(file.name+'：'+error.message);
+   }
+  }
+  const submitted=files.length-failures.length;
+  if(submitted){
+   input.value='';
+   await refresh();
+  }
+  const summary='已提交 '+submitted+'/'+files.length+' 份TXT';
+  status.textContent=failures.length
+   ? summary+'，失败 '+failures.length+' 份'+(submitted?'，请重新选择失败文件':'')+'\n'+failures.join('\n')
+   : summary+'，解析进度见下方批次列表';
+ }finally{
+  button.disabled=input.disabled=false;
+ }
 };
 document.querySelector('#url-upload').onsubmit=async e=>{
  e.preventDefault();const input=document.querySelector('#note-url');

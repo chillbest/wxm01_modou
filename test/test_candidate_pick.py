@@ -218,6 +218,21 @@ def test_gamefaqs_choice_does_not_call_ai_or_fetch_webpage(monkeypatch):
     assert main['status'] == 'unknown' and main['main_id'] is None
 
 
+def test_selected_bangumi_candidate_binds_local_gpc(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    saved, picked = save_choice(store, draft(store), 10)
+    product = dict(row()['final'], gpc_id=20, bangumi_id='10', name_en='Catalog Title',
+                   bangumi_main=None, type='Expansion')
+    monkeypatch.setattr(picks, 'hydrate_candidate', lambda candidate, platform: {**candidate, **product})
+    candidate, token, revision = picked
+    picks.complete(store, saved['id'], 0, token, revision, candidate, 'unused')
+    result = store.read(saved['id'])['rows'][0]
+    assert result['final']['gpc_id'] == 20
+    assert result['final']['name_en'] == result['gpc_baseline']['name_en'] == 'Catalog Title'
+    assert result['final']['type'] == 'Expansion'
+    assert result['main_explicit_null'] and result['final']['bangumi_main'] is None
+
+
 def test_relation_cache_reuses_and_invalidates(tmp_path):
     p = tmp_path / 'dump.zip'
     def write(sid):

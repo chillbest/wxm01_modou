@@ -5,7 +5,7 @@ from datetime import date
 from .models import GPC_TYPES
 
 REGIONS = ('国行', '港版', '美版', '欧版', '韩版', '日版', '海外版')
-METHODS = ('直接购买', '福袋8折减80', '积/v3', '凑-50', '积-50')
+METHODS = ('直接购买', '福袋8折减80', '积/v3', '凑-50', '积-50', '8.3折减100数码券', '月卡券')
 PLATFORMS = ('PS5', 'PS4')
 
 
@@ -17,6 +17,8 @@ def eligibility_errors(row):
         return ['黑名单条目不可入库']
     quote = row.get('quote') or {}
     errors = []
+    if row.get('gpc_match_error'):
+        errors.append(row['gpc_match_error'])
     if final.get('outlink'):
         from .bangumi import valid_product_link
         if not valid_product_link(final['outlink']):

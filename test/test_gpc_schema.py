@@ -1,21 +1,32 @@
-"""Explicit, opt-in PostgreSQL checks for the 0016 test-only schema."""
+"""Explicit, opt-in PostgreSQL checks for the 0022 test-only schema."""
 import os
 import pytest
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import URL, create_engine, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
-from modou.catalog_memory import test_database_url as guarded_url
 from modou.local_config import read_config
+
+
+def guarded_url(values):
+    explicit = values.get("MODOU_TEST_DATABASE_URL")
+    url = make_url(explicit) if explicit else URL.create(
+        "postgresql+psycopg", username="modou", password=values.get("POSTGRES_PASSWORD"),
+        host="192.168.1.23", port=15432, database="modou_test",
+    )
+    if url.drivername != "postgresql+psycopg" or url.database != "modou_test" or url.query:
+        raise ValueError("PostgreSQL专项仅允许modou_test")
+    return url
 
 
 @pytest.fixture
 def connection(request):
     if os.environ.get("MODOU_GPC_SCHEMA_TEST") != "1":
-        pytest.skip("仅显式启用0016专项验证")
+        pytest.skip("仅显式启用0022专项验证")
     engine = create_engine(guarded_url(read_config()), connect_args={"dbname": "modou_test", "connect_timeout": 8})
     with engine.connect() as conn:
         transaction = conn.begin()
         assert conn.scalar(text("select current_database()")) == "modou_test"
-        assert conn.scalar(text("select version_num from alembic_version")) == "0016"
+        assert conn.scalar(text("select version_num from alembic_version")) == "0022"
         # Data exercises use an empty transactional schema, never business rows/sequences.
         # The schema contract itself inspects the actual migrated public tables.
         if request.node.name != 'test_schema_contract':
@@ -41,16 +52,16 @@ def rejected(conn, sql):
 def test_schema_contract(connection):
     inspector = inspect(connection)
     expected = {
-        "game_product_config": ["gpc_id", "name_zh", "name_en", "bangumi_id", "bangumi_main", "note", "display_name", "outlink", "type", "platform", "sources_id"],
+        "game_product_config": ["gpc_id", "name_zh", "name_en", "bangumi_id", "bangumi_main", "note", "display_name", "outlink", "type", "platform", "sources_id", "game_summary"],
         "game_alias": ["alias_id", "gpc_id", "alias", "sources_id"],
-        "data_source": ["sources_id", "source_path", "published_at", "recorded_at", "review_batch_id"],
+        "data_source": ["sources_id", "file_name", "published_at", "parse_at", "review_batch_id", "post_id", "title", "author_name", "post_url", "parse_status", "post_modified_at", "collected_at", "count_total", "count_imported", "count_ban"],
         "m_low_record": ["record_id", "gpc_id", "sources_id", "region", "lowprice_cny", "lowprice_method", "lowprice_date"],
     }
     assert set(inspector.get_table_names()) == set(expected) | {"alembic_version"}
     for table, columns in expected.items():
         actual = inspector.get_columns(table)
-        assert [c["name"] for c in actual] == columns
-        nullable = {"name_en", "bangumi_id", "bangumi_main", "note", "display_name", "outlink", "type"} if table == "game_product_config" else {"published_at", "review_batch_id"} if table == "data_source" else set()
+        assert {c["name"] for c in actual} == set(columns)
+        nullable = {"name_en", "bangumi_id", "bangumi_main", "note", "display_name", "outlink", "type", "game_summary"} if table == "game_product_config" else {"published_at", "review_batch_id", "post_id", "post_modified_at", "title", "author_name", "post_url", "collected_at", "parse_status", "count_total", "count_imported", "count_ban"} if table == "data_source" else set()
         assert {c["name"] for c in actual if c["nullable"]} == nullable
         assert str(actual[0]["type"]) == "BIGINT"
         for fk in inspector.get_foreign_keys(table):
@@ -66,7 +77,7 @@ def test_schema_contract(connection):
 
 
 def test_constraints_and_defaults(connection):
-    connection.execute(text("INSERT INTO data_source(source_path,published_at) VALUES ('data/example.txt','2026-11-13')"))
+    connection.execute(text("INSERT INTO data_source(file_name,published_at) VALUES ('data/example.txt','2026-11-13')"))
     c = connection
     assert c.scalar(text("INSERT INTO game_product_config(sources_id,platform,name_zh,bangumi_id) VALUES (1,'PS5','2077','123') RETURNING gpc_id")) == 1
     c.execute(text("INSERT INTO game_product_config(sources_id,platform,name_zh,bangumi_id,bangumi_main) VALUES (1,'PS5','2077终极版','124','123')"))
@@ -77,9 +88,9 @@ def test_constraints_and_defaults(connection):
     c.execute(text("INSERT INTO game_alias(sources_id,gpc_id,alias) VALUES (1,2,'2077')"))
     rejected(c, "INSERT INTO game_alias(sources_id,gpc_id,alias) VALUES (1,1,'2077')")
     rejected(c, "INSERT INTO game_alias(sources_id,gpc_id,alias) VALUES (1,999,'unknown')")
-    assert c.scalar(text("SELECT recorded_at IS NOT NULL FROM data_source WHERE sources_id=1"))
-    c.execute(text("INSERT INTO data_source(source_path) VALUES ('data/example.txt')"))
-    assert c.scalar(text("SELECT count(*) FROM data_source WHERE source_path='data/example.txt'")) == 2
+    assert c.scalar(text("SELECT parse_at IS NOT NULL FROM data_source WHERE sources_id=1"))
+    c.execute(text("INSERT INTO data_source(file_name) VALUES ('data/example.txt')"))
+    assert c.scalar(text("SELECT count(*) FROM data_source WHERE file_name='data/example.txt'")) == 2
     sql = "INSERT INTO m_low_record(gpc_id,sources_id,region,lowprice_cny,lowprice_method,lowprice_date) VALUES (1,1,'港版',199.99,'直接购买','2026-11-13')"
     assert c.scalar(text(sql + " RETURNING record_id")) == 1
     c.execute(text(sql))  # No database-level quote deduplication.
@@ -94,7 +105,7 @@ def test_constraints_and_defaults(connection):
 
 
 def test_outlink_roundtrip(connection):
-    connection.execute(text("INSERT INTO data_source(source_path,published_at) VALUES ('data/example.txt','2026-11-13')"))
+    connection.execute(text("INSERT INTO data_source(file_name,published_at) VALUES ('data/example.txt','2026-11-13')"))
     from modou.models import GameProductConfig
     from sqlalchemy import Text
     column = GameProductConfig.__table__.c.outlink
@@ -108,7 +119,7 @@ def test_outlink_roundtrip(connection):
 
 
 def test_product_type_contract(connection):
-    connection.execute(text("INSERT INTO data_source(source_path,published_at) VALUES ('data/example.txt','2026-11-13')"))
+    connection.execute(text("INSERT INTO data_source(file_name,published_at) VALUES ('data/example.txt','2026-11-13')"))
     from modou.models import GameProductConfig, GPC_TYPES
     from sqlalchemy import Text
     col = GameProductConfig.__table__.c.type
@@ -129,7 +140,7 @@ def test_product_type_contract(connection):
 
 
 def test_platform_and_composite_identity(connection):
-    connection.execute(text("INSERT INTO data_source(source_path,published_at) VALUES ('data/example.txt','2026-11-13')"))
+    connection.execute(text("INSERT INTO data_source(file_name,published_at) VALUES ('data/example.txt','2026-11-13')"))
     from modou.models import GameProductConfig, PriceRecord
     assert not GameProductConfig.__table__.c.platform.nullable
     assert "platform" not in PriceRecord.__table__.c

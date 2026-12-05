@@ -7,6 +7,14 @@ from sqlalchemy.orm import Session
 from .models import DataSource, PriceRecord, GameProductConfig
 
 
+def bound_txt_source(session: Session, batch) -> DataSource:
+    source = session.get(DataSource, batch['txt_source_id']) if batch['txt_source_id'] is not None else None
+    if (source is None or not source.post_id or source.parse_status == '采集内容Error'
+            or source.file_name != batch.get('txt_source_filename', batch['filename'])):
+        raise ValueError(batch.get('source_issue') or 'TXT原来源已失效，请核对后重新上传')
+    return source
+
+
 def save_observation(session: Session, *, source_path: str, gpc_id: int, platform: str,
                      region: str, lowprice_cny, lowprice_date, lowprice_method: str,
                      published_at=None, source_id=None) -> PriceRecord:
@@ -33,7 +41,7 @@ def save_observation(session: Session, *, source_path: str, gpc_id: int, platfor
 
 
 def get_or_create_source(session: Session, source_path=None, published_at=None, *,
-                         review_batch_id=None, recorded_at=None) -> DataSource:
+                         review_batch_id=None, parse_at=None) -> DataSource:
     """Reuse only an explicit review batch; never infer identity from time."""
     if not source_path:
         source_path = '手动插入'
@@ -46,19 +54,19 @@ def get_or_create_source(session: Session, source_path=None, published_at=None, 
     if review_batch_id is not None:
         if not isinstance(review_batch_id, str) or not re.fullmatch(r'(?:[a-f0-9]{8}|[a-f0-9]{32})', review_batch_id):
             raise ValueError('审核批次标识无效')
-        if isinstance(recorded_at, str):
-            recorded_at = datetime.fromisoformat(recorded_at)
-        if not isinstance(recorded_at, datetime) or recorded_at.tzinfo is None:
+        if isinstance(parse_at, str):
+            parse_at = datetime.fromisoformat(parse_at)
+        if not isinstance(parse_at, datetime) or parse_at.tzinfo is None:
             raise ValueError('审核批次创建时间缺失或无时区，不能推测生成时间')
     source = (session.scalar(select(DataSource).where(DataSource.review_batch_id == review_batch_id))
               if review_batch_id is not None else None)
     if source is None:
-        source = DataSource(source_path=source_path, published_at=published_at,
+        source = DataSource(file_name=source_path, published_at=published_at,
                             review_batch_id=review_batch_id,
-                            recorded_at=recorded_at or datetime.now(timezone.utc))
+                            parse_at=parse_at or datetime.now(timezone.utc))
         session.add(source)
         session.flush()
-    if source.source_path != source_path:
+    if source.file_name != source_path:
         raise ValueError('同一审核批次的来源路径冲突')
     if source.published_at != published_at and published_at is not None:
         raise ValueError('同一来源的发布日期冲突，请核实日期')

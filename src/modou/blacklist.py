@@ -2,7 +2,7 @@
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from .models import GameProductConfig, GameAlias
-from .observations import get_or_create_source
+from .observations import bound_txt_source, get_or_create_source
 
 BLACKLIST_ID = -1
 BLACKLIST_NAME = '【黑名单占位】'
@@ -43,7 +43,10 @@ def add_alias(conn, value, batch):
         aliases = session.scalars(select(GameAlias.alias).where(GameAlias.gpc_id == BLACKLIST_ID)).all()
         if any(normalized(alias) == normalized(value) for alias in aliases):
             return
-        source = get_or_create_source(session, batch['source_path'], review_batch_id=batch['id'],
-                                      recorded_at=batch['created_at'])
+        if 'txt_source_id' in batch:
+            source = bound_txt_source(session, batch)
+        else:
+            source = get_or_create_source(session, batch['source_path'], review_batch_id=batch['id'],
+                                          parse_at=batch['created_at'])
         session.add(GameAlias(gpc_id=BLACKLIST_ID, alias=value, sources_id=source.sources_id))
         session.flush()

@@ -16,14 +16,14 @@ def main():
     parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--source-url")
     parser.add_argument("--catalog", type=Path, help="JSON数组：name_zh/name_en/aliases")
-    parser.add_argument("--test-db", action="store_true", help="仅从modou_test读取game_alias")
+    parser.add_argument("--db", "--test-db", action="store_true", help="从正式库modou读取game_alias")
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
     parser.add_argument("--deepseek", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     event("输入", input=str(getattr(args, "input", getattr(args, "manifest", "-"))))
-    if args.test_db and args.catalog:
-        parser.error("--test-db与--catalog不能同时使用")
+    if args.db and args.catalog:
+        parser.error("--db与--catalog不能同时使用")
     if args.output.exists():
         parser.error("输出文件已存在，拒绝覆盖")
     with note_statistics(args.input):
@@ -32,12 +32,12 @@ def main():
         with note_phase("本地查询"):
             catalog = [CatalogEntry.model_validate(row) for row in json.loads(
                 args.catalog.read_text(encoding="utf-8-sig"))] if args.catalog else []
-            if args.test_db:
-                from .catalog_memory import read_test_catalog
+            if args.db:
+                from .catalog_memory import read_catalog
                 try:
-                    catalog = read_test_catalog(values)
+                    catalog = read_catalog(values)
                 except Exception:
-                    parser.exit(1, "测试库目录读取失败；请检查配置与连接，凭证不输出。\n")
+                    parser.exit(1, "正式库目录读取失败；请检查配置与连接，凭证不输出。\n")
         suggest = None
         if args.deepseek:
             from .deepseek import CachedSuggestions, DeepSeek

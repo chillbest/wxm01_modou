@@ -39,6 +39,14 @@ def test_pink_header_search_link_opens_new_tab():
         assert '>' + label + '</a></span>' in html
     assert '<a ' not in header_stage_label('alias', 'FAQs')
 
+
+def test_api_header_links_to_bangumi_at_every_width():
+    from modou.review_html import adaptive_hit_header, header_stage_label
+
+    link = '<a href="https://bangumi.tv/game" target="_blank" rel="noopener noreferrer" style="color:inherit">API</a>'
+    assert link in header_stage_label('api', 'API')
+    assert adaptive_hit_header().count(link.replace('"', '\\"')) == 6
+
 def test_note_button_state_and_hover_preview():
     helpers = Path('src/modou/web/static/review.js').read_text(encoding='utf-8').split('(() => {', 1)[0]
     checks = r'''

@@ -1,8 +1,8 @@
 # 魔豆一期
 
-当前提供PC局域网TXT解析与在线审核入口，测试库为0010四表结构。运行`./scripts/start_web.ps1`后打开http://127.0.0.1:4001，按上传TXT→解析→在线编辑→勾选→入库ALL勾选作业。仅连接modou_test。
+当前提供PC局域网TXT解析与在线审核入口。运行`./scripts/start_web.ps1`后打开http://127.0.0.1:4001。首页可一次选择多份TXT，每份文件独立解析和审核，核对后勾选入库。网页和业务CLI连接已应用0024迁移的正式库modou。
 
-完整说明见[docs/web-review.md](docs/web-review.md)。下文保留的旧五表、0005及历史CLI统计不代表当前测试库；当前结构以_DB.md为准。本轮未部署NAS或修改正式库。
+完整说明见[docs/web-review.md](docs/web-review.md)。当前数据库结构见[_DB.md](_DB.md)。
 
 ## 本地环境
 
@@ -20,7 +20,7 @@ uv run --locked pytest
 
 ## PostgreSQL
 
-NAS测试库：192.168.1.23:15432/modou_test，账号modou。项目根目录.env提供POSTGRES_PASSWORD，支持LF/CRLF、UTF-8 BOM及成对引号，密码不提交仓库。
+NAS正式库为192.168.1.23:15432/modou，测试库为192.168.1.23:15432/modou_test，账号均为modou。项目根目录.env提供POSTGRES_PASSWORD。业务程序可用MODOU_DATABASE_URL配置正式库连接，库名必须为modou。
 
 ```powershell
 uv run --locked python test/run_postgresql.py
@@ -28,15 +28,17 @@ uv run --locked python test/run_postgresql.py
 
 也可显式设置MODOU_TEST_DATABASE_URL后运行pytest。只允许名称为modou_test的PostgreSQL库，拒绝未知表和已有业务数据；自动应用Alembic迁移并比较实际结构与模型。全部业务测试同时运行SQLite和PostgreSQL，测试数据事务回滚，保留结构以便重复运行。常规测试不删除既有表，不操作modou开发库。Alembic另有alembic_version工具表，不计入五张业务表。
 
-当前仅允许modou_test数据库作业，不连接或操作modou；不得将测试库数据、结构、迁移或配置同步正式库，除非Karl特别明确授权。本轮目录读取与验证不执行迁移。
+业务读写使用modou。PostgreSQL测试和既有测试迁移使用modou_test；正式库升级需单独授权。
 
 ## 云端与NAS环境约定
 
-后续使用Docker构建：固定Python3.13.18基础镜像和uv版本，在Linux镜像内执行`uv sync --locked --no-dev`；Windows的`.venv`不进入镜像。构建时安装依赖，运行时直接启动已安装应用。镜像可用性、CloudBase构建网络与NAS架构仍需部署阶段验证。本阶段没有HTTP服务和部署文件，不可直接部署为云端API。
+仓库提供Dockerfile和Compose配置。Linux镜像使用固定的Python3.13.18和uv，构建时执行`uv sync --locked --no-dev`，运行时启动已安装的审核服务。目标环境的网络和镜像架构仍需在部署时验证。
 
-## 当前来源关联
+## 早期实现与验收记录
 
-五张业务表：
+以下内容记录M01和早期M02的结构与样本验证。当前四表结构、业务规则与操作入口见上方数据库和在线审核文档。
+
+### 早期五表结构
 
 | 表 | 全部字段 |
 | --- | --- |
@@ -50,7 +52,7 @@ uv run --locked python test/run_postgresql.py
 
 历史0004迁移时两库为空；当前测试库已有审核业务数据，正式库仍为空。0004只允许空旧业务表迁移，锁表检查后事务性替换，不支持自动降级。持久化入口save_observation使用variant_id，不再接受旧的名称/平台/版本参数；调用方须在M03审批门禁后使用，并整批事务提交。搜索从目录关联规格，不依赖已有报价。
 
-## 交付状态
+### 早期交付状态
 
 M01原范围已验收，本轮完成五表结构调整及相关查询、存储适配。68项SQLite/PostgreSQL回归通过，两库实际结构与模型无差异。M02本地解析已实现，DeepSeek Key已由Karl配置；单次真实API已联调成功，数据库别名参考接入与三篇真实批量验证已完成；152条中147条获AI建议，2个输入失败涉及5行，均保留待核对。人工验收待完成。未进行Git写入。
 

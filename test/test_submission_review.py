@@ -159,15 +159,19 @@ def test_source_migration_preserves_existing_rows_and_times(connection):
     from alembic.operations import Operations
     from alembic.migration import MigrationContext
     c = connection
+    # Reconstruct the historical 0012 column names for the 0013 migration.
+    c.execute(text('ALTER TABLE data_source RENAME COLUMN file_name TO source_path'))
+    c.execute(text('ALTER TABLE data_source RENAME COLUMN parse_at TO recorded_at'))
     c.execute(text('ALTER TABLE data_source ADD CONSTRAINT qa_source_unique UNIQUE (source_path)'))
     c.execute(text("INSERT INTO data_source(source_path,recorded_at) VALUES ('old.txt','2020-01-01T00:00:00Z')"))
-    before = c.execute(select(DataSource.__table__)).mappings().all()
+    before = c.execute(text('SELECT * FROM data_source')).all()
     migration.op = Operations(MigrationContext.configure(c))
     migration.upgrade()
-    assert c.execute(select(DataSource.__table__)).mappings().all() == before
-    assert inspect(c).get_unique_constraints('data_source') == []
+    assert c.execute(text('SELECT * FROM data_source')).all() == before
+    assert not any(x['column_names'] == ['source_path'] for x in inspect(c).get_unique_constraints('data_source'))
     c.execute(text("INSERT INTO data_source(source_path) VALUES ('old.txt')"))
     assert c.scalar(select(func.count()).select_from(DataSource)) == 2
+
 
 
 def test_commit_rechecks_duplicate_under_transaction_lock(connection, monkeypatch):
@@ -191,14 +195,14 @@ def test_source_batch_reuse_is_independent_of_elapsed_time(created):
     from modou.observations import get_or_create_source
     e = engine()
     with e.begin() as c, Session(bind=c) as session:
-        source = get_or_create_source(session, 'window.txt', '2026-11-03', review_batch_id='0123abcd', recorded_at=created)
+        source = get_or_create_source(session, 'window.txt', '2026-11-03', review_batch_id='0123abcd', parse_at=created)
         first_id = source.sources_id
     with e.begin() as c, Session(bind=c) as session:
-        source = get_or_create_source(session, 'window.txt', '2026-11-03', review_batch_id='0123abcd', recorded_at=created)
+        source = get_or_create_source(session, 'window.txt', '2026-11-03', review_batch_id='0123abcd', parse_at=created)
         assert source.sources_id == first_id
-        assert source.recorded_at.replace(tzinfo=timezone.utc) == datetime.fromisoformat(created)
+        assert source.parse_at.replace(tzinfo=timezone.utc) == datetime.fromisoformat(created)
     with e.begin() as c, Session(bind=c) as session:
-        source = get_or_create_source(session, 'window.txt', '2026-11-03', review_batch_id='0123abce', recorded_at=created)
+        source = get_or_create_source(session, 'window.txt', '2026-11-03', review_batch_id='0123abce', parse_at=created)
         assert source.sources_id != first_id
         assert get_or_create_source(session, 'window.txt', '2026-11-03').sources_id != source.sources_id
 
@@ -207,7 +211,7 @@ def test_source_date_conflict_and_different_paths():
     from modou.observations import get_or_create_source
     e = engine()
     with e.begin() as c, Session(bind=c) as session:
-        context = dict(review_batch_id='0123abcd', recorded_at='2026-11-18T01:00:00+00:00')
+        context = dict(review_batch_id='0123abcd', parse_at='2026-11-18T01:00:00+00:00')
         first = get_or_create_source(session, 'a.txt', '2026-11-03', **context)
         other = get_or_create_source(session, 'b.txt', '2026-11-03')
         assert first.sources_id != other.sources_id

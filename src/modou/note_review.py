@@ -14,7 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .bangumi import AnonymousAPI, LocalDump, normalized, resolve, supports_ps_disc
-from .bangumi_cli import ai_client, engine_for, guard, import_review, read_review, write_review
+from .bangumi_cli import ai_client, import_review, read_review, write_review
+from .database import PRODUCTION_DATABASE, engine_for, guard
 from .local_config import read_config
 from .observations import save_observation, get_or_create_source
 from .publication_date import infer_publication_date
@@ -153,7 +154,7 @@ def main():
                 with logged_transaction(engine) as conn:
                     ids = import_quotes(conn, rows)
                     event("导入条目完成（待提交）", count=len(ids))
-                print(json.dumps({'database': 'modou_test', 'record_ids': ids}))
+                print(json.dumps({'database': PRODUCTION_DATABASE, 'record_ids': ids}))
                 return
             note = read_note(args.input)
             with note_phase("本地查询"):

@@ -28,7 +28,7 @@ def read_config(path=Path(".env")):
                     value = value[1:-1]
                 values[key.strip()] = value
     # Explicit process configuration wins; generic DATABASE_URL is deliberately unused.
-    for key in ["DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "MODOU_TEST_DATABASE_URL", "POSTGRES_PASSWORD"]:
+    for key in ["DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "MODOU_DATABASE_URL", "MODOU_TEST_DATABASE_URL", "POSTGRES_PASSWORD"]:
         if key in os.environ:
             values[key] = os.environ[key]
     return values

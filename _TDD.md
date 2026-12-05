@@ -1,5 +1,33 @@
 # 魔豆一期｜TDD 技术设计文档
 
+首页TXT多选由浏览器按文件顺序提交。每次请求使用原有的单文件上传接口，服务端为每份文件创建独立批次。一次提交中的单文件失败由前端继续处理并在结束后汇总。
+
+审核页通过 `GET /api/gpc/search` 按GPC所有列做不区分大小写的字面子串匹配，按GPC ID分页并返回命中字段。检索使用只读数据库连接，跳过黑名单占位。`POST /api/batches/{key}/rows/{index}/pick-gpc` 校验批次和行版本，按GPC ID重新读取产品并复用草稿回填逻辑，同时取消旧候选补查。报价中仅平台取自GPC。
+
+经原文哈希核实并绑定的历史审核批次，可额外保存txt_source_filename用于校验HUB登记文件名。审核页继续使用上传时的原文件名和上传路径。
+
+批次首页及来源状态复用后端批次进度。解析就绪、已处理数大于0且等于总条目数时，在来源计数事务内保存“完全入库”。已处理统计包含已入库、已有报价、黑名单投影及事务内本次入库条目。来源分别保存报价条目数和黑名单条目数。0024迁移扩展数据库状态约束，业务写入按完成条件执行。
+
+审核页原文通过 `GET /api/batches/{key}/original` 按批次读取留存在uploads目录的文本，复用解析器的TXT解码。文件缺失返回404，编码错误返回422。标题弹窗以纯文本显示正文。
+
+新网页TXT批次开始解析时按原文件名精确匹配带post_id且状态不是“采集内容Error”的来源，唯一命中后在审核批次保存txt_source_id。原来源记录承载最新批次标识、状态与计数，整批完成时写解析完成时间。报价和黑名单写入沿用批次绑定的来源ID。未唯一匹配时允许解析查看，需确认原来源后重新上传才能入库。已有审核批次及URL入口沿用原来源规则。
+
+0023将帖子ID的唯一约束替换为部分唯一索引。索引覆盖非空post_id和状态不同于“采集内容Error”的记录，包含NULL状态。HUB采集前查询、发布事务内复核与冲突目标使用同一条件。
+
+## 正式库连接（2026-12-05）
+
+业务连接由modou.database统一创建。MODOU_DATABASE_URL可覆盖正式库连接，库名必须为modou。运行时校验实际数据库及public.alembic_version，业务连接接受0022、0023和0024，当前正式库使用0024。别名目录使用只读事务。原--test-db参数保留为--db的兼容别名，读取正式库。
+
+## 来源条目计数同步（0020，2026-11-20）
+
+source_counts.sync_counts按审核批次全量核对计数；总数取ready批次rows长度，未完成取解析total_rows，未知不写。count_ban为未实际入库的黑名单条目；count_imported为其余imported/already_imported或当前事务成功提交的条目。preview跳过。沿用解析过滤，重复名称按条目计。按review_batch_id创建/复用来源，无需首次入库才创建；缺失发布日期可由批次报价补充，不覆盖已有日期。parse_at语义保持。
+
+parse_job发布时在Store锁内同步；commit_batch在业务提交事务内传入成功条目索引后同步，事务成功后才标记草稿；blacklist_row在别名事务内对副本标黑并计数；refresh_duplicates在读写事务内刷新黑名单/已有报价后同步，覆盖其他批次后续刷新及单条重解析。重试重算不累计。DDL可空INTEGER，无默认值，检查非负及合计不超过总数，历史NULL保留。门禁升级0020，迁移仅允许modou_test。草稿与数据库沿用现有跨存储边界，刷新可修复业务提交后草稿落盘失败的已有报价状态；不增加跨实例草稿支持。
+
+## 来源字段名称（0018，2026-11-19）
+
+data_source现行字段为file_name和parse_at，分别由source_path、recorded_at直接改名；值及语义保留，不截取文件名、不重算时间。仅迁移modou_test。旧审核载荷source_path保留，在ORM写入时映射file_name。数据库来源写入要求0018。
+
 ## alias全表唯一（0017，2026-11-19）
 
 按Karl要求执行：game_alias.alias改为全表唯一，ORM与0017迁移使用uq_alias(alias)，替代uq_alias_gpc(gpc_id,alias)。实施前只读检查未发现重复alias，未删除或改写既有业务行。modou_test迁移0017命令已完成，正式库未操作。catalog_memory、bangumi_cli及网页入库结构门禁兼容0017。补充跨GPC及同GPC重复alias拒绝测试；按要求未运行测试或修改后验证。当前运行服务尚未重载，新版结构门禁需重载服务后生效。
@@ -164,10 +192,10 @@ ai_review生成组尾标签、模板和3页签；沿用review_html原AI浮窗及
 
 完整字段、空值、约束及索引以_DB.md为准，不重复维护字段表。
 
-- game_product_config以gpc_id标识内容版本；中文/英文名普通索引且不唯一。bangumi_id为可空TEXT，与必填platform及可空gamefaqs_link联合唯一（0010，默认NULL互异）；bangumi_main为可空TEXT，保存主版本Subject ID，无外键限制。note与display_name可空；显示名为空时显示name_zh。
+- game_product_config以gpc_id标识内容版本；中文/英文名普通索引且不唯一。bangumi_id为可空TEXT，与必填platform及可空outlink联合唯一（默认NULL互异）；bangumi_main为可空TEXT，保存主版本Subject ID，无外键限制。note与display_name可空；显示名为空时显示name_zh。测试库0022新增可空TEXT字段game_summary，数据库无默认值，列注释为“游戏简介”。
 - game_variant已删除。游戏平台由game_product_config.platform区分（必填TEXT，无默认值及枚举检查），m_low_record删除platform，地区由region区分。报价通过gpc_id直接关联GPC，查询索引为(gpc_id,region,lowprice_cny,lowprice_date)。
 - game_alias仅关联gpc_id，(gpc_id,alias)唯一；同一别名可以关联多个GPC，歧义须复核。无隐式标准名识别入口。
-- data_source以source_path保存可重复的URL或相对文件路径（0013），published_at为可空DATE，recorded_at为默认now()的TIMESTAMPTZ。
+- data_source以source_path保存可重复的URL或相对文件路径（0013），published_at为可空DATE，parse_at为默认now()的TIMESTAMPTZ。
 - 主键均为BIGINT自增；外键不自动级联删除；报价金额大于0，无报价去重唯一约束。
 
 0006在线校验库名、锁表及空表条件，事务性替换旧五表，不转换任何历史业务数据，不支持自动降级。迁移脚本拒绝正式库；正式库不得直接upgrade head，后续升级需另行设计及授权。
@@ -305,13 +333,13 @@ modou/
 | game_variant | variant_id BIGINT；name_id BIGINT→game_name.name_id；platform TEXT（PS5/PS4）；edition TEXT；display_name TEXT可空；remark TEXT可空 |
 | game_alias | alias_id BIGINT；name_id BIGINT→game_name.name_id；variant_id BIGINT→game_variant.variant_id可空；alias TEXT |
 | m_low_record | record_id BIGINT；variant_id BIGINT→game_variant.variant_id；sources_id BIGINT→data_source.sources_id；region TEXT；lowprice_cny NUMERIC(10,2)且大于0；lowprice_method TEXT；lowprice_date DATE |
-| data_source | sources_id BIGINT；source_url TEXT唯一；published_at TIMESTAMPTZ可空；recorded_at TIMESTAMPTZ默认当前时间 |
+| data_source | sources_id BIGINT；source_url TEXT唯一；published_at TIMESTAMPTZ可空；parse_at TIMESTAMPTZ默认当前时间 |
 
 - game_variant以(name_id, platform, edition)唯一；display_name为前台完整显示名，为空时按游戏名和版本生成。remark仅说明规格，不存报价原文中的史低备注。
 - game_alias.variant_id为空时，alias指向name_id对应的游戏；非空时指向具体规格。复合外键(variant_id,name_id)保证该规格属于同一name_id，另有独立外键验证name_id和variant_id。
 - 游戏级别名以(name_id,alias)条件唯一；规格级别名以(name_id,variant_id,alias)条件唯一。同一alias可用于不同游戏/规格，出现歧义必须复核。
 - source_url在归一化后作为唯一依据，不设note_id。一篇笔记共用一条来源，多条报价通过sources_id引用；相同URL不重复插入。
-- published_at只保存已知的准确发布时间，只有日期时留空；报价日期仍可使用已确认发布日期。recorded_at为来源首次审核入库时间，复用来源时不覆盖。
+- published_at只保存已知的准确发布时间，只有日期时留空；报价日期仍可使用已确认发布日期。parse_at为来源首次审核入库时间，复用来源时不覆盖。
 - 未审核信息只存本地；正式写入按目录、规格、来源、报价、别名的依赖顺序，在同一审批事务完成。史低备注仅供候审核对，绝不写业务表或单独构造报价。
 - alembic_version是迁移工具表，不计入五张业务表。
 
@@ -319,14 +347,14 @@ modou/
 
 search_games从game_name与game_variant查询，即使尚无报价也返回目录结果；匹配游戏级别名时返回该游戏各平台，匹配规格别名时只命中该规格，再按游戏名和平台归并。
 
-lowest_prices将m_low_record→game_variant→game_name关联，按中文名、平台、edition筛选，地区分组取最低价，同价按日期降序、ID降序。查询仍返回(PriceRecord, region_group, source_url, recorded_at)四元组；名称/平台/版本不再是PriceRecord属性。公开API在M04组装目录字段与显示名。
+lowest_prices将m_low_record→game_variant→game_name关联，按中文名、平台、edition筛选，地区分组取最低价，同价按日期降序、ID降序。查询仍返回(PriceRecord, region_group, source_url, parse_at)四元组；名称/平台/版本不再是PriceRecord属性。公开API在M04组装目录字段与显示名。
 
 save_observation接收已确认variant_id、归一化source_url、region、lowprice_cny、lowprice_method、lowprice_date及可选published_at。复用同URL来源；同来源同规格同报价字段复用报价，不同来源保留。PostgreSQL按固定顺序锁data_source和m_low_record，调用方必须整批事务提交。未知字段不能直接传入，备注不接受为入库参数。
 
 ```sql
 SELECT r.record_id, n.name_zh, v.platform, v.edition, v.display_name,
        r.region, r.lowprice_cny, r.lowprice_method, r.lowprice_date,
-       s.source_url, s.recorded_at
+       s.source_url, s.parse_at
 FROM m_low_record r
 JOIN game_variant v ON v.variant_id = r.variant_id
 JOIN game_name n ON n.name_id = v.name_id
@@ -577,7 +605,7 @@ M02只完成记忆读取、识别建议和候审输出，不实现人工编辑�
 - 一次性执行文件在.tmp/m02-approved-import/import_batch.py；载荷为人工审核MD加本轮明确追加规则。通过库名守卫、显式dbname、current_database及0004检查限制modou_test，同事务锁定五表，显式字段白名单写入目录/规格/别名并调用save_observation维护来源与报价。
 - 所有业务写入在同一事务，金额传Decimal；任何异常不提交。成功事务内再次运行整批持久化，计数和ID一致，随后提交，另开只读事务核验152条字段及来源关联。回执不替代审批，本次审批依据为Karl的d92f4b67执行指令。
 - 已写入59个game_name、60个game_variant、91个game_alias、152个m_low_record及3个data_source。只保存已确认名称、规格、区域、价格、日期、方式；notes、AI建议、史低备注不在写入白名单。
-- source_url本批保存3个TXT文件名；published_at因未获具体时刻保持NULL。逐条报价日期沿用审核的发布日期；recorded_at由数据库生成，不能把它当报价日期。文件名来源例外仅适用本批，通用解析器URL校验保持原样。
+- source_url本批保存3个TXT文件名；published_at因未获具体时刻保持NULL。逐条报价日期沿用审核的发布日期；parse_at由数据库生成，不能把它当报价日期。文件名来源例外仅适用本批，通用解析器URL校验保持原样。
 - 真实数据回放144条命中预期规格，8条例外：艾尔登法环+dlc和神秘海域4+dlc的+DLC词面与人工命名规格冲突、羊蹄山之魂标准名同时关联2个规格。数据库关联均正确，本轮不静默改写规格或强行消歧。
 - 本轮78项非数据库相关测试通过、4项排除，无全量/数据库测试/真实AI调用。modou_test已含业务数据，原空库专用测试入口不得直接使用或清空已导入数据。
 
@@ -833,7 +861,7 @@ DeepSeek输出额度由项目根目录config.toml的[deepseek].max_output_tokens
 
 ## 局域网在线审核架构（6f2c9a84，2026-11-17）
 本节为在线审核与0010导入的当前设计，优先于历史未适配说明，不代表pricing搜索完成。FastAPI边界位于src/modou/web/app.py；service.py编排串行后台解析、审核和事务，links.py限制规范域名并记录主版本建议，store.py以原子JSON替换、单进程RLock及revision维护草稿。页面复用review_html.render_html及独立在线编辑资源。HTTP同源检查和自定义请求头阻止跨站写入；面向受信局域网单管理员，暂不提供账号权限。
-原始证据与人工final/quote隔离，selected绑定保存版本；服务端再次校验全部勾选条目后，同一事务维护GPC、别名、来源与报价。0010导入复用catalog_import，按三字段NULL安全匹配；存在多个相同身份时要求指定GPC。platform仅写GPC，报价校验关联平台并按来源/GPC/地区/金额/日期/优惠复用。自身main归一NULL，note/display_name为空合法。数据库表级事务锁保护并发写入；草稿不支持多实例共享。
+原始证据与人工final/quote隔离，selected绑定保存版本；服务端再次校验全部勾选条目后，同一事务维护GPC、别名、来源与报价。自动解析、单条重解析、手选候选和粘贴产品URL确定商品身份后，统一按Bangumi ID、平台及外链做NULL安全匹配，唯一命中时写入gpc_id并以库内资料作为审核基线。无匹配沿用新增流程，多条匹配提示确认。旧草稿入库时在事务锁内补查，保留显式商品资料修改，过滤候选自动填充。0010导入复用catalog_import。platform仅写GPC，报价校验关联平台并按来源/GPC/地区/金额/日期/优惠复用。自身main归一NULL，note/display_name为空合法。数据库表级事务锁保护并发写入；草稿不支持多实例共享。
 GameFAQs主版本使用独立main_subject AI任务，输入产品资料，返回main_subject_id和reason，详情type=4校验失败时保留未知。不填当前产品bangumi_id；自动和人工URL请求结果保留。GameFAQs限时、限大小并禁止重定向。不变更业务表结构或自动迁移，正式库仍禁止连接。接口、恢复和部署约定见docs/web-review.md。
 
 
@@ -846,7 +874,7 @@ HTTP传输位于src/modou/http_transport.py。bangumi_urlopen仅允许HTTPS api.
 
 ## 三表首次入库时间（0011，已被0012替代）
 
-按e4b8a031及Karl排除data_source的执行澄清，GPC、别名、报价增加created_at，TIMESTAMPTZ NOT NULL DEFAULT now()；ORM使用server_default，无onupdate。数据库默认取事务开始时刻，更新/复用不覆盖。data_source及recorded_at不变。0011校验目标库、10秒锁等待、锁定三表并确认空表后增加字段，非空拒绝迁移，不支持自动降级。目录读取、CLI新结构分支及网页提交门禁接受0011；沿用0010导入原语，不改变产品身份或报价去重。完整结构见_DB.md。
+按e4b8a031及Karl排除data_source的执行澄清，GPC、别名、报价增加created_at，TIMESTAMPTZ NOT NULL DEFAULT now()；ORM使用server_default，无onupdate。数据库默认取事务开始时刻，更新/复用不覆盖。data_source及parse_at不变。0011校验目标库、10秒锁等待、锁定三表并确认空表后增加字段，非空拒绝迁移，不支持自动降级。目录读取、CLI新结构分支及网页提交门禁接受0011；沿用0010导入原语，不改变产品身份或报价去重。完整结构见_DB.md。
 
 
 ## 日期栏与审核标记修正（e8a24c71，2026-11-17）
@@ -854,7 +882,7 @@ service.refresh_review_state基于parse_baseline计算manual_fields及manual_tar
 
 ## 来源关联与时间（0012，2026-11-17）
 
-本节取代0011三表时间设计：删除GPC、别名、报价的created_at；GPC和别名增加必填BIGINT sources_id外键，报价沿用原有来源外键；data_source结构不变。GPC/别名来源记录首次创建来源，复用及资料更新不覆盖，新别名记录自身来源。来源recorded_at不是每条业务记录的独立新增时刻。
+本节取代0011三表时间设计：删除GPC、别名、报价的created_at；GPC和别名增加必填BIGINT sources_id外键，报价沿用原有来源外键；data_source结构不变。GPC/别名来源记录首次创建来源，复用及资料更新不覆盖，新别名记录自身来源。来源parse_at不是每条业务记录的独立新增时刻。
 
 共享get_or_create_source负责创建/复用来源，保留原有来源时间和发布日期冲突门禁；目录写入先取得来源，再建GPC/别名，报价复用相同来源。无来源的手动目录录入使用source_path="手动插入"。source_path唯一意味着手动记录共用来源时间，不承诺逐次手动操作审计；直接SQL插入须显式提供来源ID。
 
@@ -866,7 +894,7 @@ Store在单进程RLock内创建批次并分配upload_index及batch_order，原fi
 
 ## 来源提交、判重与类型证据（0013，2026-11-17）
 
-0013保留source_path可重复、跨来源报价判重及事务锁定的设计；来源归组已由0015取代：get_or_create_source按review_batch_id复用，recorded_at为审核批次创建时间，不再使用两小时窗口。CLI无审核批次时只在单次提交内共享来源；网页写入要求0015。0013本身仅删除source_path唯一约束并更新recorded_at注释，历史数据由后续迁移保留。
+0013保留source_path可重复、跨来源报价判重及事务锁定的设计；来源归组已由0015取代：get_or_create_source按review_batch_id复用，parse_at为审核批次创建时间，不再使用两小时窗口。CLI无审核批次时只在单次提交内共享来源；网页写入要求0015。0013本身仅删除source_path唯一约束并更新parse_at注释，历史数据由后续迁移保留。
 
 web.duplicates按完整身份唯一定位GPC，字段齐全才自动标记already_imported；解析结束、保存、读取恢复、重新解析及提交前检查。历史红底和人工修改标记独立。准备新GPC时按bangumi_id/platform查询相似项；HTTP409返回展示表及包含拟入库字段/现有完整记录的摘要token。用户确认后在同一数据库锁内重算，变化重新确认；原唯一约束保留。GameFAQs人工显示名同时更新name_zh并保存在草稿。
 
@@ -905,3 +933,13 @@ proposed_inserts为只读衍生数据，不持久化；未入库别名隐藏gpc_
 
 ## 首页批次展示契约（2026-11-17）
 /api/batches增加created_at/error；URL草稿新增source_kind=url及source_title，旧草稿通过HTTP source_path及去掉.txt的filename兼容。display_filename只提供名称，重复次数追加在完整名称后，首页添加书名号及状态。日期使用created_at优先、parse_started_at兜底，上海时区自然日比较，每秒刷新跨日样式。首页提交后单次刷新与固定轮询分开，避免提交增加轮询链。A行和AI原文共用original_with_section，读取extracted.section剥离边界装饰并转义输出；不修改raw_line和解析身份。无数据库结构变化。
+
+
+## 来源采集字段（0019）
+
+现有data_source已扩充7列及帖子版本唯一约束，仅应用modou_test；三状态为未解析/解析中/已解析，历史状态NULL，新行默认未解析。collect为URL到本地TXT；parse为TXT分析并入库。采集写入和解析状态流转待实施，parse_at现行行为尚未调整。
+
+
+## 来源帖子ID唯一（c6a90e42）
+
+0021将uq_source_post_version替换为uq_source_post_id(post_id)，允许NULL历史来源多条，post_modified_at保留但不参与判重。迁移限定modou_test，事务锁表，发现重复ID即拒绝，不自动清理。实际重复来源31经Karl授权备份并核验无引用后定向删除，保留21。

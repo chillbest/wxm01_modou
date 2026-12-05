@@ -134,14 +134,14 @@ def logged_request(service):
 @contextmanager
 def logged_transaction(engine):
     with context(batch_id=uuid.uuid4().hex[:12]):
-        event("导入事务开始", database="modou_test")
+        event("导入事务开始", database=engine.url.database)
         try:
             with engine.begin() as conn:
                 yield conn
         except Exception as exc:
             event("导入事务失败并回滚", reason=failure_reason(exc))
             raise
-        event("导入事务已提交", database="modou_test")
+        event("导入事务已提交", database=engine.url.database)
 
 
 _note_stats = ContextVar("modou_note_statistics", default=None)

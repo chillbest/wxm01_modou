@@ -27,7 +27,7 @@ $env:PYTHONPATH='src'
 .venv/Scripts/python.exe -m modou.bangumi_cli import outputs/bangumi-review/Bangumi审核_实际哈希.md
 ```
 
-此命令会写modou_test，须审核后显式运行。仅写GPC及别名；整批事务，任一冲突回滚。不覆盖已有Subject资料，不写报价和正式库。旧memory_cli现在可读取GPC别名，但完整报价审核应使用下述note_review入口。
+此命令会在正式库modou写入GPC、别名及关联来源，须审核后显式运行。业务连接接受0022至0024，当前正式库使用0024。整批事务，任一冲突回滚。完整报价审核使用下述note_review入口。
 
 ## 真实笔记报价审核（c8e42a71）
 
@@ -44,7 +44,7 @@ TXT支持UTF8/UTF16。第一行为标题，报价行采用“游戏名 PS4｜HK1
 .venv/Scripts/python.exe -m modou.note_review import outputs/note-review/笔记审核_实际哈希.md
 ```
 
-导入前全批验证；未审核或非法报价拒绝。确认项同一事务写GPC、别名、来源、报价，否决项不写入；同来源同报价重复执行复用已有记录。任一数据库错误整批回滚。仅允许0006的modou_test；不升级任何数据库，不写正式库。
+导入前全批验证；未审核或非法报价拒绝。确认项同一事务写GPC、别名、来源、报价，否决项不写入；同来源同报价重复执行复用已有记录。任一数据库错误整批回滚。导入使用同一正式库连接规则。
 
 价格查询仍待GPC适配，旧pricing接口不可用于当前四表结构。历史Doc笔记TXT当前不存在，相关真实样本测试明确跳过；需Karl选定实际TXT开展人工验收。当前平台提取支持原有PS4/PS5行内标签，其他平台可以人工填写；无明确标签保留待确认，不从Bangumi平台直接填报价。
 

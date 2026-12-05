@@ -43,3 +43,9 @@ Desktop.ini
 
 # Generated outputs (approved import records live in docs/imports/)
 /outputs/
+
+# Local animation demos and their standalone checks
+/kangaroo-pole-vault.svg
+/peng-cycling.html
+/test/test_kangaroo_svg.py
+/test/test_peng_cycling.cjs

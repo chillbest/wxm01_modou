@@ -26,13 +26,23 @@ def row():
             'quote':{'source_path':'uploads/test.txt','published_at':'2026-11-03','platform':'PS5','region':'港版','lowprice_cny':'100','lowprice_method':'直接购买','lowprice_date':'2026-11-03'}}
 
 
+def test_monthly_card_coupon_is_saved_to_price_record():
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    item = row()
+    item['quote']['lowprice_method'] = '月卡券'
+    with engine.begin() as conn:
+        commit_rows(conn, [item])
+        assert conn.scalar(select(PriceRecord.lowprice_method)) == '月卡券'
+
+
 def test_commit_identity_retry_and_optional_updates():
     engine=create_engine('sqlite://')
     Base.metadata.create_all(engine)
     with engine.begin() as conn:
         first=commit_rows(conn,[row()])
         assert commit_rows(conn,[row()])[0] == {k:v for k,v in first[0].items() if k != 'added'}
-        alternate=row();alternate['quote']['platform']='PS4'
+        alternate=row();alternate['quote']['platform']='PS4';alternate['raw_name']='测试游戏PS4'
         second=commit_rows(conn,[alternate])
         assert first[0]['gpc_id']!=second[0]['gpc_id']
         assert conn.scalar(select(func.count()).select_from(PriceRecord))==2
@@ -42,6 +52,71 @@ def test_commit_identity_retry_and_optional_updates():
         update['quote']['lowprice_cny']='90'
         assert commit_rows(conn,[update])[0]['gpc_id']==first[0]['gpc_id']
         assert conn.scalar(select(GameProductConfig.note).where(GameProductConfig.gpc_id==first[0]['gpc_id']))=='共享备注'
+
+
+@pytest.mark.parametrize('stage', ['local', 'api', 'ds', 'gamefaqs'])
+def test_parse_hit_uses_existing_catalog_product(monkeypatch, stage):
+    from sqlalchemy.pool import StaticPool
+    from modou.web import service
+    engine = create_engine('sqlite://', poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        old = row()
+        old['final']['name_en'] = 'ACE COMBAT 8 WINGS OF THEVE'
+        link = 'https://gamefaqs.gamespot.com/ps5/123-test' if stage == 'gamefaqs' else None
+        old['final'].update(outlink=link, bangumi_id=None if link else '4')
+        receipt = commit_rows(conn, [old])[0]
+        class LocalCatalog:
+            connect = engine.connect
+
+            def dispose(self):
+                pass
+
+        monkeypatch.setattr(service, 'engine_for', lambda values, *, read_only: LocalCatalog())
+        monkeypatch.setattr(service, 'guard', lambda conn: None)
+        parsed = {'stage_hits': {stage: {'id': None if link else 4, 'outlink': link,
+                                         'name': 'Ace Combat 8: Wings of Theve'}}, 'quote': old['quote']}
+        draft = service.prepare_bound_row(parsed, {})
+        assert draft['final']['gpc_id'] == receipt['gpc_id']
+        assert draft['final']['name_en'] == draft['gpc_baseline']['name_en'] == old['final']['name_en']
+        assert draft['manual_fields'] == []
+        assert parsed['stage_hits'][stage]['name'] == 'Ace Combat 8: Wings of Theve'
+
+
+def test_legacy_quote_reuses_product_and_only_applies_explicit_edits():
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        old = row()
+        old['final']['name_en'] = 'ACE COMBAT 8 WINGS OF THEVE'
+        gpc_id = commit_rows(conn, [old])[0]['gpc_id']
+        legacy = row()
+        legacy['quote'].update(lowprice_cny='254', lowprice_date='2026-11-22')
+        legacy['final'].update(name_en='Ace Combat 8: Wings of Theve', note='人工备注')
+        legacy['manual_fields'] = ['final.note']
+        receipts = commit_rows(conn, [legacy])
+        assert receipts[0]['gpc_id'] == legacy['final']['gpc_id'] == gpc_id
+        assert 'game_product_config' not in receipts[0]['added']
+        assert conn.execute(select(GameProductConfig.name_en, GameProductConfig.note)).one() == (
+            'ACE COMBAT 8 WINGS OF THEVE', '人工备注')
+        assert conn.scalar(select(func.count()).select_from(PriceRecord)) == 2
+
+
+def test_ambiguous_catalog_identity_cannot_import_a_quote():
+    from modou.web.duplicates import AmbiguousProduct
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        gpc_id = commit_rows(conn, [row()])[0]['gpc_id']
+        table = GameProductConfig.__table__
+        product = dict(conn.execute(select(table).where(table.c.gpc_id == gpc_id)).mappings().one())
+        product.pop('gpc_id')
+        conn.execute(table.insert().values(**product))
+        later = row()
+        later['quote']['lowprice_date'] = '2026-11-22'
+        with pytest.raises(AmbiguousProduct):
+            commit_rows(conn, [later])
+        assert conn.scalar(select(func.count()).select_from(PriceRecord)) == 1
 
 
 def test_invalid_later_row_and_conflicting_product_write_nothing():
@@ -115,6 +190,33 @@ def test_upload_background_and_filename_safety(tmp_path):
     assert app.state.store.read(response.json()['id'])['filename']=='11.3.txt'
 
 
+def test_original_note_reads_each_upload_and_reports_missing_file(tmp_path):
+    app = create_app(tmp_path)
+    app.state.parse_job = lambda *args: None
+    first = '  第一份\r\n\r\n<script>原文</script>\t\r\n'
+    second = '第二份\n  保留缩进\n'
+    with TestClient(app) as client:
+        def upload(data):
+            response = client.post('/api/upload', headers=HEADERS, files={'file': ('11.21｜Ps好价光盘.txt', data)})
+            assert response.status_code == 200
+            return response.json()['id']
+
+        first_key = upload(first.encode('utf-8-sig'))
+        second_key = upload(second.encode('utf-16'))
+        assert first_key != second_key
+        assert client.get(f'/api/batches/{first_key}/original').json() == {'text': first}
+        assert client.get(f'/api/batches/{second_key}/original').json() == {'text': second}
+
+        missing = app.state.store.create('missing.txt', 'uploads/missing.txt')
+        response = client.get(f'/api/batches/{missing["id"]}/original')
+        assert response.status_code == 404
+        assert response.json()['detail'] == '该批次的原文文件不可用'
+
+        (tmp_path / 'outside.txt').write_text('仅审核上传目录可读', encoding='utf-8')
+        outside = app.state.store.create('outside.txt', 'uploads/../outside.txt')
+        assert client.get(f'/api/batches/{outside["id"]}/original').status_code == 404
+
+
 def test_unknown_main_stays_unknown_and_only_main_is_suggested():
     class API:
         def request(self,path):return {'id':8,'type':4,'name':'游戏'}
@@ -135,8 +237,6 @@ from test_gpc_schema import connection
 
 
 def test_online_web_import_0010_atomic_and_idempotent(connection):
-    from modou.bangumi_cli import guard
-    guard(connection)
     first = commit_rows(connection, [row()])
     assert commit_rows(connection, [row()]) == first
     assert connection.scalar(select(func.count()).select_from(PriceRecord)) == 1

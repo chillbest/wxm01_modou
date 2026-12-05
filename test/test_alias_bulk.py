@@ -55,7 +55,7 @@ def test_http_commits_exact_preview_atomically_and_preserves_other_selection(tmp
     db = engine()
     with db.begin() as conn:
         conn.execute(text('create table alembic_version (version_num text)'))
-        conn.execute(text("insert into alembic_version values ('0016')"))
+        conn.execute(text("insert into alembic_version values ('0020')"))
         receipt = service.commit_rows(conn, [row()])[0]
     class Engine:
         begin = db.begin
@@ -69,6 +69,8 @@ def test_http_commits_exact_preview_atomically_and_preserves_other_selection(tmp
     a = alias_row(receipt['gpc_id']); a['quote']['lowprice_cny'] = '90'
     b = alias_row(receipt['gpc_id']); b['quote']['lowprice_cny'] = '80'; b['selected'] = True
     unrelated = row(); unrelated['selected'] = True; unrelated['quote']['lowprice_cny'] = '70'
+    for item in (a, b, unrelated):
+        item['quote']['source_path'] = batch['source_path']
     batch.update(state='ready', rows=[a, b, unrelated]); app.state.store.write(batch)
     before = app.state.store.read(batch['id'])
     if fail_transaction:
@@ -89,7 +91,7 @@ def test_http_commits_exact_preview_atomically_and_preserves_other_selection(tmp
         tampered = copy.deepcopy(payload); tampered['rows'][1]['index'] = 2
         assert client.post(base + '/alias-commit', headers=HEADERS, json=tampered).status_code == 409
         response = client.post(base + '/alias-commit', headers=HEADERS, json=payload)
-        assert response.status_code == (422 if fail_transaction else 200)
+        assert response.status_code == (422 if fail_transaction else 200), response.text
         saved = app.state.store.read(batch['id'])
         if fail_transaction:
             assert saved == before
@@ -100,6 +102,9 @@ def test_http_commits_exact_preview_atomically_and_preserves_other_selection(tmp
             assert client.post(base + '/alias-commit', headers=HEADERS, json=payload).status_code == 409
     with db.connect() as conn:
         assert conn.scalar(select(func.count()).select_from(PriceRecord)) == (1 if fail_transaction else 3)
+        from modou.models import DataSource
+        assert conn.execute(select(DataSource.count_total, DataSource.count_imported, DataSource.count_ban).where(
+            DataSource.review_batch_id == batch['id'])).one() == (3, 0 if fail_transaction else 2, 0)
 
 
 def test_stale_revision_and_historical_preview_are_rejected(tmp_path):

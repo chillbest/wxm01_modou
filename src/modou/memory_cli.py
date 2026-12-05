@@ -7,7 +7,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .catalog_memory import read_test_catalog
+from .catalog_memory import read_catalog
 from .deepseek import CachedSuggestions, DeepSeek
 from .local_config import read_config
 from .parsing import parse_note, read_note
@@ -35,13 +35,13 @@ def run(manifest, output_dir, *, values, use_ai=False):
     if output_dir.exists():
         raise ValueError("输出目录已存在，拒绝覆盖")
     prepared = time.monotonic()
-    catalog = read_test_catalog(values)
+    catalog = read_catalog(values)
     suggest = CachedSuggestions(DeepSeek(api_key=values.get("DEEPSEEK_API_KEY"),
                                         model=values.get("DEEPSEEK_MODEL"))) if use_ai else None
     event("批次共享准备", elapsed_seconds=round(time.monotonic() - prepared, 3))
     output_dir.mkdir(parents=True, exist_ok=False)
-    summary = {"database": "modou_test", "alias_rows": len(catalog), "review_status": "pending", "notes": []}
-    report = ["# M02数据库记忆核对表", "", "仅modou_test；所有结果待人工确认，未写业务表。史低备注不写数据库。", ""]
+    summary = {"database": "modou", "alias_rows": len(catalog), "review_status": "pending", "notes": []}
+    report = ["# M02数据库记忆核对表", "", "仅modou；所有结果待人工确认，未写业务表。史低备注不写数据库。", ""]
     for index, (row, text, published, stats) in enumerate(inputs, 1):
         with note_statistics(manifest.parent / row["path"], shared=True, existing=stats):
             result = parse_note(text, published_date=published, source_url=row.get("source_url"),

@@ -12,10 +12,12 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.exc import SQLAlchemyError
 from ..logging_setup import event
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from ..review_html import render_html
+from ..parsing import read_note
+from ..source_counts import batch_progress
 from ..web_review import eligibility_errors
 from .store import Store, Conflict, display_filename, persisted
 from .service import parse_job, public_batch, edit_row, select_row, commit_batch, hydrate_candidate, restore_row, reparse_one, refresh_duplicates
@@ -124,8 +126,7 @@ def create_app(root=None, dump_dir=None, *, duplicate_checker=None):
     def batches():
         return [{**{k: b.get(k) for k in ('id', 'filename', 'state', 'created_at', 'error', 'parse_started_at', 'parse_finished_at', 'parse_elapsed_seconds', 'upload_index')},
                  'display_filename': display_filename(b),
-                 'imported_count': sum(bool(r.get('imported') or r.get('already_imported')) for r in b['rows']),
-                 'total_rows': b.get('total_rows', len(b['rows']) if b['state'] == 'ready' else None)}
+                 **batch_progress(b)}
                 for b in store.list()]
 
     @app.post('/api/upload')
@@ -150,6 +151,19 @@ def create_app(root=None, dump_dir=None, *, duplicate_checker=None):
     @app.get('/api/batches/{key}')
     def get_batch(key: str):
         return public_batch(load(key))
+
+    @app.get('/api/batches/{key}/original')
+    def original_note(key: str):
+        batch = load(key)
+        path = (root / batch.get('input_path', batch['source_path'])).resolve()
+        if not path.is_relative_to(uploads.resolve()) or not path.is_file():
+            raise HTTPException(404, '该批次的原文文件不可用')
+        try:
+            return {'text': read_note(path)}
+        except OSError:
+            raise HTTPException(404, '该批次的原文文件不可用') from None
+        except UnicodeError:
+            raise HTTPException(422, '原文文件编码无法读取') from None
 
     @app.get('/api/batches/{key}/updates')
     def updates(key: str, after: int = 0):
@@ -236,6 +250,16 @@ def create_app(root=None, dump_dir=None, *, duplicate_checker=None):
         candidate_pool.submit(complete, store, key, index, token, revision, candidate,
                               dump_dir or os.environ.get('MODOU_BANGUMI_DUMP', 'data/bangumi_locale'))
         return public_batch(saved)
+
+    @app.get('/api/gpc/search')
+    def gpc_search(q: str = Query(max_length=1000), offset: int = Query(0, ge=0)):
+        from .service import search_gpc
+        return search_gpc(q, offset)
+
+    @app.post('/api/batches/{key}/rows/{index}/pick-gpc')
+    def gpc_pick(key: str, index: int, payload: dict):
+        from .service import pick_gpc
+        return mutate(key, payload, lambda b: pick_gpc(b, index, payload))
 
     @app.get('/api/batches/{key}/rows/{index}/gpc')
     def gpc_preview(key: str, index: int):

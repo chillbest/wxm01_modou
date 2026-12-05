@@ -28,7 +28,7 @@ def lowest_prices(session: Session, name_zh: str, platform: str, edition: str):
         partition_by=group, order_by=(R.lowprice_cny.asc(), R.lowprice_date.desc(), R.record_id.desc())
     ).label("position")).join(V, V.variant_id == R.variant_id).join(N, N.name_id == V.name_id).where(
         N.name_zh == name_zh, V.platform == platform, V.edition == edition).subquery()
-    query = select(R, ranked.c.region_group, DataSource.source_url, DataSource.recorded_at).join(
+    query = select(R, ranked.c.region_group, DataSource.source_url, DataSource.parse_at).join(
         ranked, ranked.c.observation_id == R.record_id
     ).join(DataSource, DataSource.sources_id == R.sources_id).where(ranked.c.position == 1).order_by(
         case((ranked.c.region_group == "国行版", 0), (ranked.c.region_group == "港版", 1), else_=2)

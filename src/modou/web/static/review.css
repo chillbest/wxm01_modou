@@ -92,6 +92,9 @@ button.web-complete:disabled{opacity:1;cursor:default;background:none;color:#ffc
 .toolbar{position:relative}
 .web-sticky-title{position:absolute;transform:translateY(-50%);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;font:inherit;font-weight:400}
 .web-sticky-title[hidden]{display:none}
+.web-original-link{color:inherit;text-underline-offset:.15em}
+.web-original-dialog{box-sizing:border-box;width:min(900px,92vw);max-width:92vw}
+.web-original-dialog pre{max-height:65vh;overflow:auto;margin:0 0 12px;padding:12px;background:#111827;user-select:text}
 .web-sticky-title.web-title-own-row{position:static;transform:none;grid-column:1/-1;grid-row:2;flex:1 0 100%;order:3;width:auto!important;white-space:normal;overflow-wrap:anywhere}
 .web-single:disabled{background:#253343;color:#64748b;border:1px solid #475569;box-shadow:none;opacity:.65;cursor:not-allowed}
 
@@ -103,3 +106,14 @@ button.web-complete:disabled{opacity:1;cursor:default;background:none;color:#ffc
 .entry.web-blacklisted .web-original-text,
 .entry.web-blacklisted .web-original-text.web-original-focus{color:#64748b!important;background:transparent!important;text-decoration:line-through!important;box-shadow:none!important}
 .web-blacklist-button{margin-left:.4em;cursor:pointer}
+.web-gpc-url{display:flex;flex:1 1 100%;min-width:0;gap:6px;align-items:stretch}
+.web-gpc-url input{flex:1 1 0;min-width:0}
+.web-gpc-url button{flex:none;font:inherit}
+.web-gpc-dialog{box-sizing:border-box;width:min(760px,94vw);max-width:94vw;max-height:90vh}
+.web-gpc-dialog input{box-sizing:border-box;width:100%;padding:6px;font:inherit}
+.web-gpc-dialog ul{max-height:30vh;overflow:auto;padding:0;list-style:none}
+.web-gpc-dialog li{padding:6px 0;border-bottom:1px solid #475569;overflow-wrap:anywhere}
+.web-gpc-dialog li button{text-align:left}
+.web-gpc-dialog button[aria-pressed=true]{border-color:#7dd3fc;background:#17445f}
+.web-gpc-dialog dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;max-height:24vh;overflow:auto}
+.web-gpc-dialog dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}

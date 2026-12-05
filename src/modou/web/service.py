@@ -3,25 +3,29 @@ import copy
 from datetime import date, datetime, timezone
 from time import perf_counter
 from .store import display_filename
+from ..source_counts import bind_txt_source, sync_counts
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from ..bangumi import AnonymousAPI, LocalDump, english_name
-from ..bangumi_cli import ai_client, engine_for, guard, validate_rows
+from ..bangumi_cli import ai_client, validate_rows
+from ..database import engine_for, guard
 from ..catalog_import import import_catalog_0010
 from ..local_config import read_config
 from ..logging_setup import note_statistics, event
 from ..models import GameProductConfig, GPC_TYPES
 from ..note_review import build_review, ApprovedQuote
-from ..observations import save_observation, get_or_create_source
+from ..observations import bound_txt_source, save_observation, get_or_create_source
 from ..parsing import read_note
 from ..review_table import stage_hits, STAGES
 from ..web_review import eligibility_errors
 from .links import suggest_main, subject
-from .duplicates import existing_quote, similar_products, mark_duplicates, SimilarProducts
+from .duplicates import (existing_quote, similar_products, mark_duplicates, SimilarProducts,
+                         AmbiguousProduct, unique_product)
 
 GPC_FIELDS = ('name_zh', 'name_en', 'bangumi_id', 'bangumi_main', 'type', 'note', 'display_name', 'outlink')
 EDIT_FIELDS = (*GPC_FIELDS, 'gpc_id')
 QUOTE_FIELDS = ('platform', 'region', 'lowprice_cny', 'lowprice_method', 'lowprice_date')
+SHARED_GPC_FIELDS = tuple(key for key in GPC_FIELDS if key not in ('bangumi_id', 'outlink'))
 ERROR_COLUMNS = {'命中目标待确认': 1, '游戏名称待确认': 1, 'main待确认': 2,
                  'type待确认': 3, '平台待确认': 4, '地区待确认': 5,
                  '价格无效': 6, '优惠方式待确认': 7}
@@ -144,6 +148,32 @@ def prepare_row(row, values, *, suggest_missing=True):
     return row
 
 
+def bind_product(row, product, *, preserve=()):
+    row['final'].update({key: product[key] for key in EDIT_FIELDS if key not in preserve})
+    row['gpc_baseline'] = {key: product[key] for key in SHARED_GPC_FIELDS}
+    row['main_explicit_null'] = row['final']['bangumi_main'] is None
+    row.pop('gpc_match_error', None)
+
+
+def prepare_bound_row(row, values):
+    draft = prepare_row(row, values)
+    final = draft.get('final') or {}
+    if not final or final.get('gpc_id'):
+        return draft
+    try:
+        product = hydrate_candidate(final, draft['quote'].get('platform'), values=values)
+    except AmbiguousProduct as exc:
+        draft['gpc_match_error'] = str(exc)
+        draft['parse_baseline']['gpc_match_error'] = str(exc)
+    else:
+        if product.get('gpc_id'):
+            bind_product(draft, product)
+            draft['parse_baseline'].update(copy.deepcopy({
+                key: draft[key] for key in ('final', 'gpc_baseline', 'main_explicit_null')}))
+            refresh_review_state(draft)
+    return draft
+
+
 def parse_job(store, key, path, dump_dir):
     started = perf_counter()
     pending = []
@@ -169,21 +199,40 @@ def parse_job(store, key, path, dump_dir):
             b['parse_elapsed_seconds'] = max(0, perf_counter() - started)
             if state == 'ready':
                 b['parse_finished_at'] = datetime.now(timezone.utc).isoformat()
-        update(change)
+        def save(b):
+            change(b)
+            engine = engine_for(read_config())
+            try:
+                with engine.begin() as conn:
+                    guard(conn)
+                    mark_duplicates(conn, b)
+                    sync_counts(conn, b, txt_parse_status='已解析' if state == 'ready' and is_txt else None)
+            finally:
+                engine.dispose()
+        update(save)
         pending.clear()
     try:
         batch = update(lambda b: b.update(state='parsing', parse_started_at=datetime.now(timezone.utc).isoformat()))
+        is_txt = batch['source_path'].startswith('uploads/') and batch['filename'].lower().endswith('.txt')
         values = read_config()
         engine = engine_for(values)
         try:
+            if is_txt:
+                def begin_txt(b):
+                    with engine.begin() as conn:
+                        guard(conn)
+                        bind_txt_source(conn, b)
+                        sync_counts(conn, b, txt_parse_status='解析中')
+                batch = update(begin_txt)
             with engine.connect() as conn:
-                conn.execute(text('SET TRANSACTION READ ONLY'))
+                if conn.dialect.name == 'postgresql':
+                    conn.execute(text('SET TRANSACTION READ ONLY'))
                 guard(conn)
                 aliases = [dict(r) for r in conn.execute(text('select a.alias,g.* from game_alias a join game_product_config g using(gpc_id)')).mappings()]
         finally:
             engine.dispose()
         def completed(row):
-            pending.append(prepare_row(row, values))
+            pending.append(prepare_bound_row(row, values))
             if len(pending) >= 10:
                 publish()
         with note_statistics(path):
@@ -264,6 +313,8 @@ def edit_row(batch, index, payload, *, candidate_change=False):
         row['type_resolution'] = copy.deepcopy(payload['manual_resolution'].get('type_resolution') or {})
     if not row['final'].get('gpc_id'):
         row['gpc_baseline'] = None
+    if candidate_change or any(k in final for k in ('gpc_id', 'bangumi_id', 'outlink')) or 'platform' in quote:
+        row.pop('gpc_match_error', None)
     row['quote'].update(quote)
     refresh_review_state(row)
     row['selected'] = False if changed else row['selected']
@@ -278,17 +329,29 @@ def select_row(batch, index, selected):
     row['selected'] = selected
 
 
-def commit_rows(conn, rows, *, confirmations=(), review_batch_id=None, batch_created_at=None):
+def commit_rows(conn, rows, *, confirmations=(), review_batch_id=None, batch_created_at=None, source_id=None):
     """Caller owns the transaction. Validate all selected rows before any write."""
+    original_rows = rows
+    rows = copy.deepcopy(rows)
     validate_rows(rows)
+    if conn.dialect.name == 'postgresql':
+        conn.execute(text('LOCK TABLE data_source, game_product_config, game_alias, m_low_record IN SHARE ROW EXCLUSIVE MODE'))
+    for row in rows:
+        if row['final'].get('gpc_id'):
+            continue
+        product = unique_product(conn, row)
+        if product is not None:
+            applied = (row.get('candidate_lookup') or {}).get('applied_fields', {})
+            manual = set(row.get('manual_fields') or ())
+            preserve = {key for key in SHARED_GPC_FIELDS if 'final.' + key in manual
+                        and (key not in applied or row['final'].get(key) != applied[key])}
+            bind_product(row, product, preserve=preserve)
     approved = []
     for row in rows:
         errors = eligibility_errors(row)
         if errors:
             raise ValueError('；'.join(errors))
         approved.append(ApprovedQuote.model_validate(row['quote']))
-    if conn.dialect.name == 'postgresql':
-        conn.execute(text('LOCK TABLE data_source, game_product_config, game_alias, m_low_record IN SHARE ROW EXCLUSIVE MODE'))
     # Check every proposed insert before the first write, then recheck under locks.
     conflicts = similar_products(conn, rows)
     if any(c['token'] not in confirmations for c in conflicts):
@@ -315,13 +378,16 @@ def commit_rows(conn, rows, *, confirmations=(), review_batch_id=None, batch_cre
         added = [p['table'] for p in proposed_inserts(conn, row)]
         with Session(bind=conn) as session:
             key = (quote.source_path, quote.published_at)
-            if key not in sources:
+            if source_id is None and key not in sources:
                 sources[key] = get_or_create_source(session, *key, review_batch_id=review_batch_id,
-                                                    recorded_at=batch_created_at).sources_id
-            source_id = sources[key]
-            gpc_id = import_catalog_0010(conn, [row], allow_updates=True, source_id=source_id)[0]
-            record = save_observation(session, gpc_id=gpc_id, source_id=source_id, **quote.model_dump())
+                                                    parse_at=batch_created_at).sources_id
+            row_source_id = source_id if source_id is not None else sources[key]
+            gpc_id = import_catalog_0010(conn, [row], allow_updates=True, source_id=row_source_id)[0]
+            record = save_observation(session, gpc_id=gpc_id, source_id=row_source_id, **quote.model_dump())
             results.append({'gpc_id': gpc_id, 'record_id': record.record_id, 'added': added})
+    for original, resolved in zip(original_rows, rows):
+        if not original['final'].get('gpc_id') and resolved['final'].get('gpc_id'):
+            original.update({key: resolved[key] for key in ('final', 'gpc_baseline', 'main_explicit_null')})
     return results
 
 
@@ -331,23 +397,28 @@ def commit_batch(batch, confirmations=(), *, index=None, indices=None):
         if any(r.get('already_imported') for r in batch['rows']):
             return []
         raise ValueError('请先勾选待入库条目')
-    rows = [dict(r, status='confirmed') for r in selected]
     engine = engine_for(read_config())
     try:
         with engine.begin() as conn:
             guard(conn)
-            if conn.scalar(text('select version_num from alembic_version')) not in ('0016', '0017'):
-                raise ValueError('网页入库要求0016或0017外链结构')
             if conn.dialect.name == 'postgresql':
                 conn.execute(text('LOCK TABLE data_source, game_product_config, game_alias, m_low_record IN SHARE ROW EXCLUSIVE MODE'))
+            source_id = None
+            if 'txt_source_id' in batch:
+                with Session(bind=conn) as session:
+                    source_id = bound_txt_source(session, batch).sources_id
             mark_duplicates(conn, batch)
             selected = [r for r in selected if not r.get('already_imported')]
             rows = [dict(r, status='confirmed') for r in selected]
-            results = commit_rows(conn, rows, confirmations=confirmations,
+            results = commit_rows(conn, rows, confirmations=confirmations, source_id=source_id,
                                   review_batch_id=batch['id'], batch_created_at=batch.get('created_at')) if rows else []
+            sync_counts(conn, batch, committed={i for i, r in enumerate(batch['rows']) if any(r is chosen for chosen in selected)})
     finally:
         engine.dispose()
-    for row, receipt in zip(selected, results):
+    for row, resolved, receipt in zip(selected, rows, results):
+        for key in ('final', 'gpc_baseline', 'main_explicit_null'):
+            if key in resolved:
+                row[key] = resolved[key]
         row.update(imported=True, selected=True, receipt=receipt, status='confirmed')
     return results
 
@@ -379,6 +450,50 @@ def read_gpc(gpc_id):
         engine.dispose()
 
 
+def search_gpc(query, offset, page_size=20):
+    from sqlalchemy import String, cast, or_
+
+    query = query.strip()
+    if not query:
+        return {'products': [], 'has_more': False}
+    table = GameProductConfig.__table__
+    matches = [cast(column, String).icontains(query, autoescape=True) for column in table.c]
+    statement = (select(table, *matches).where(table.c.gpc_id != -1, or_(*matches))
+                 .order_by(table.c.gpc_id).offset(offset).limit(page_size + 1))
+    engine = engine_for(read_config(), read_only=True)
+    try:
+        with engine.connect() as conn:
+            guard(conn)
+            rows = conn.execute(statement).all()
+    finally:
+        engine.dispose()
+    columns = list(table.c.keys())
+    count = len(columns)
+    return {
+        'products': [
+            {'product': dict(zip(columns, row[:count])),
+             'matched_fields': [key for key, matched in zip(columns, row[count:]) if matched]}
+            for row in rows[:page_size]
+        ],
+        'has_more': len(rows) > page_size,
+    }
+
+
+def pick_gpc(batch, index, payload):
+    from .store import Conflict
+
+    if not 0 <= index < len(batch['rows']):
+        raise ValueError('条目不存在')
+    row = batch['rows'][index]
+    if batch.get('preview') or row.get('blacklisted'):
+        raise ValueError('当前条目不能选择GPC')
+    if type(payload.get('row_revision')) is not int or row['revision'] != payload['row_revision']:
+        raise Conflict('条目已修改，请关闭窗口后重新选择GPC')
+    if type(payload.get('gpc_id')) is not int:
+        raise ValueError('请选择有效的GPC')
+    apply_gpc(batch, index, read_gpc(payload['gpc_id']), 'pick_gpc')
+
+
 def reload_gpc(batch, index, payload):
     from .store import Conflict
     check_gpc_reload(batch, index)
@@ -388,6 +503,11 @@ def reload_gpc(batch, index, payload):
     product = read_gpc(row['final']['gpc_id'])
     if product != payload.get('product'):
         raise Conflict('GPC资料再次改变，请重新查看差异')
+    apply_gpc(batch, index, product, 'reload_gpc')
+
+
+def apply_gpc(batch, index, product, source):
+    row = batch['rows'][index]
     row.pop('gamefaqs_display_name', None)
     edit_row(batch, index, {'final': {k: product[k] for k in EDIT_FIELDS},
                           'quote': {'platform': product['platform']}}, candidate_change=True)
@@ -395,27 +515,27 @@ def reload_gpc(batch, index, payload):
     for key in ('candidate_lookup', 'candidate_main_resolution', 'candidate_type_resolution',
                 'manual_gamefaqs', 'gamefaqs_display_name'):
         row.pop(key, None)
-    row.setdefault('manual_resolutions', []).append({'source': 'reload_gpc', 'candidate': product})
+    if source == 'pick_gpc':
+        row['type_resolution'] = {}
+        row['main_resolution'] = {}
+    row.setdefault('manual_resolutions', []).append({'source': source, 'candidate': product})
     refresh_review_state(row)
 
 
-def hydrate_candidate(candidate, platform):
-    """A pasted URL may already identify a local product; preserve its shared fields."""
-    engine = engine_for(read_config())
+def hydrate_candidate(candidate, platform, *, values=None):
+    """Load the catalog entry after the product identity is known."""
+    sid = candidate.get('bangumi_id') or candidate.get('id')
+    link = candidate.get('outlink') or None
+    if candidate.get('gpc_id') or not platform or not (sid or link):
+        return candidate
+    engine = engine_for(read_config() if values is None else values, read_only=True)
     try:
         with engine.connect() as conn:
-            conn.execute(text('SET TRANSACTION READ ONLY'))
             guard(conn)
-            sid = candidate.get('id') or candidate.get('bangumi_id')
-            sid = str(sid) if sid else None
-            link = candidate.get('outlink')
-            matches = conn.execute(select(GameProductConfig.__table__).where(
-                GameProductConfig.bangumi_id == sid, GameProductConfig.platform == platform,
-                GameProductConfig.outlink == link)).mappings().all()
-            if len(matches) == 1:
-                return {**candidate, **dict(matches[0])}
-            if len(matches) > 1:
-                raise ValueError('本地存在多个相同产品，请先处理目录歧义')
+            product = unique_product(conn, {'final': {'bangumi_id': str(sid) if sid else None, 'outlink': link},
+                                            'quote': {'platform': platform}})
+            if product is not None:
+                return {**candidate, **product}
     finally:
         engine.dispose()
     return candidate
@@ -439,6 +559,7 @@ def restore_row(batch, index):
     refresh_review_state(row)
     for key in ('candidate_lookup', 'candidate_main_resolution', 'candidate_type_resolution', 'manual_gamefaqs'):
         row.pop(key, None)
+    row.pop('gpc_match_error', None)
     row.update(copy.deepcopy(row['parse_baseline']))
     row['main_explicit_null'] = bool(row['parse_baseline'].get('main_explicit_null'))
     row.update(manual_fields=[], manual_target=False, selected=False, status='pending', revision=row.get('revision', 0) + 1)
@@ -464,7 +585,7 @@ def reparse_one(batch, index, path, dump_dir):
     day = row['quote'].get('published_at')
     rows = build_review(read_note(path), batch['source_path'], date.fromisoformat(day) if day else None,
                         aliases, LocalDump(dump_dir), AnonymousAPI(), ai_client(values), only_line=line)
-    replacement = prepare_row(rows[0], values)
+    replacement = prepare_bound_row(rows[0], values)
     for key in ('ai_group', 'ai_group_id', 'ai_item_id'):
         if key in row:
             replacement[key] = copy.deepcopy(row[key])
@@ -474,13 +595,12 @@ def reparse_one(batch, index, path, dump_dir):
 
 
 def refresh_duplicates(batch):
-    if batch.get('state') not in ('ready', 'reviewable', 'failed') or not batch['rows']:
+    if batch.get('state') not in ('ready', 'reviewable', 'failed'):
         return
     engine = engine_for(read_config())
     try:
-        with engine.connect() as conn:
+        with engine.begin() as conn:
             if conn.dialect.name == 'postgresql':
-                conn.execute(text('SET TRANSACTION READ ONLY'))
                 guard(conn)
             for row in batch['rows']:
                 normalize_draft(row)
@@ -488,6 +608,7 @@ def refresh_duplicates(batch):
             from .proposals import proposed_inserts
             for row in batch['rows']:
                 row['proposed_inserts'] = proposed_inserts(conn, row)
+            sync_counts(conn, batch)
     finally:
         engine.dispose()
 
@@ -510,6 +631,9 @@ def blacklist_row(batch, index, payload):
         with engine.begin() as conn:
             guard(conn)
             add_alias(conn, row['raw_name'], batch)
+            counted = copy.deepcopy(batch)
+            mark_duplicates(conn, counted)
+            sync_counts(conn, counted)
     finally:
         engine.dispose()
     for other in batch['rows']:

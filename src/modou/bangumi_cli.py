@@ -11,23 +11,12 @@ from pathlib import Path
 from urllib.request import Request
 from .http_transport import direct_urlopen as urlopen
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from .bangumi import AnonymousAPI, LocalDump, normalized, resolve, valid_product_link
-from .catalog_memory import test_database_url
+from .database import PRODUCTION_DATABASE, engine_for, guard
 from .local_config import read_config, read_max_output_tokens
 from .models import GPC_TYPES
-
-
-def guard(conn):
-    if conn.scalar(text('select current_database()')) != 'modou_test':
-        raise ValueError('仅允许modou_test')
-    if conn.scalar(text('select version_num from alembic_version')) not in ('0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017'):
-        raise ValueError('需要0006 GPC结构')
-
-
-def engine_for(values):
-    return create_engine(test_database_url(values), connect_args={'dbname': 'modou_test', 'connect_timeout': 8})
 
 
 def ai_client(values):
@@ -87,7 +76,7 @@ def ai_client(values):
 
 def write_review(path, rows):
     payload = json.dumps(rows, ensure_ascii=False, indent=2)
-    content = ('# Bangumi名称审核\n\n仅modou_test；本文件生成时未写业务数据库。\n'
+    content = ('# Bangumi名称审核\n\n仅modou；本文件生成时未写业务数据库。\n'
                '逐条编辑下方JSON：status填confirmed或rejected；pending不得导入。\n'
                '确认条目必须填写final；gpc_id用于已有GPC，否则填写name_zh、name_en、bangumi_id、bangumi_main；type可选填Base/rebase/Expansion/母子集/合集，未知填null。\n'
                '无Bangumi对应条目时bangumi_id可为null；final.outlink为人工核实后的GameFAQs产品链接或null。主子关系必须人工核实。\n'
@@ -144,58 +133,8 @@ def validate_rows(rows):
 def import_review(conn, rows, *, source_id=None):
     validate_rows(rows)
     guard(conn)
-    if conn.scalar(text('select version_num from alembic_version')) in ('0010', '0011', '0012'):
-        raise ValueError('入库需要0013来源结构')
-    if conn.scalar(text('select version_num from alembic_version')) in ('0013', '0014', '0015', '0016', '0017'):
-        from .catalog_import import import_catalog_0010
-        return import_catalog_0010(conn, rows, source_id=source_id)
-    # Serialize concurrent catalog imports; all writes belong to caller's transaction.
-    conn.execute(text('LOCK TABLE game_product_config, game_alias IN SHARE ROW EXCLUSIVE MODE'))
-    imported = []
-    for row in rows:
-        if row['status'] == 'rejected':
-            continue
-        final = row['final']
-        gpc_id = final.get('gpc_id')
-        product_type = final.get('type')
-        if final.get('outlink') is not None and conn.scalar(text('select version_num from alembic_version')) == '0006':
-            raise ValueError('outlink需要0007或0008结构')
-        if product_type is not None:
-            if conn.scalar(text('select version_num from alembic_version')) not in ('0008', '0009'):
-                raise ValueError('type需要0008结构')
-            existing_type = conn.scalar(text('select type from game_product_config where gpc_id=:id'), {'id': gpc_id}) if gpc_id else None
-            if gpc_id and existing_type != product_type:
-                raise ValueError('已有GPC类型不一致；本入口不覆盖目录')
-        if gpc_id:
-            if not conn.scalar(text('select gpc_id from game_product_config where gpc_id=:id'), {'id': gpc_id}):
-                raise ValueError('已有GPC不存在')
-        else:
-            existing = conn.execute(text('select * from game_product_config where bangumi_id=:id'),
-                                    {'id': final.get('bangumi_id')}).mappings().first()
-            if existing:
-                if any(existing[k] != final.get(k) for k in ('name_zh', 'name_en', 'bangumi_main')):
-                    raise ValueError('同Subject已有不同资料，请审核时指定gpc_id')
-                if product_type is not None and existing['type'] != product_type:
-                    raise ValueError('同Subject已有不同类型；本入口不覆盖目录')
-                gpc_id = existing['gpc_id']
-            else:
-                fields = ['name_zh', 'name_en', 'bangumi_id', 'bangumi_main']
-                if final.get('outlink') is not None:
-                    fields.append('outlink')
-                if product_type is not None:
-                    fields.append('type')
-                gpc_id = conn.scalar(text('INSERT INTO game_product_config(' + ','.join(fields) + ') VALUES (' +
-                                         ','.join(':' + k for k in fields) + ') RETURNING gpc_id'),
-                                     {k: final.get(k) for k in fields})
-        if 'outlink' in final and final['outlink'] is not None:
-            current_link = conn.scalar(text('select outlink from game_product_config where gpc_id=:id'), {'id': gpc_id})
-            if current_link is not None and current_link != final['outlink']:
-                raise ValueError('已有GPC的GameFAQs链接冲突；本入口不覆盖目录')
-            conn.execute(text('UPDATE game_product_config SET outlink=:link WHERE gpc_id=:id'), {'link': final['outlink'], 'id': gpc_id})
-        conn.execute(text('INSERT INTO game_alias(gpc_id,alias) VALUES (:id,:alias) ON CONFLICT DO NOTHING'),
-                     {'id': gpc_id, 'alias': row['raw_name']})
-        imported.append(gpc_id)
-    return imported
+    from .catalog_import import import_catalog_0010
+    return import_catalog_0010(conn, rows, source_id=source_id)
 
 
 @logged_main
@@ -218,7 +157,7 @@ def main():
                 with logged_transaction(engine) as conn:
                     ids = import_review(conn, rows)
                     event("导入条目完成（待提交）", count=len(ids))
-                print(json.dumps({'database': 'modou_test', 'imported_gpc_ids': ids}))
+                print(json.dumps({'database': PRODUCTION_DATABASE, 'imported_gpc_ids': ids}))
                 return
             if not rows or any(not isinstance(r.get('raw_name'), str) or not r['raw_name'].strip() or not isinstance(r.get('note'), str) for r in rows):
                 raise ValueError('每项必须提供名称与原始笔记')

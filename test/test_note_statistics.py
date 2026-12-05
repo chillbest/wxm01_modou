@@ -79,7 +79,7 @@ def test_batch_two_independent_notes(capture, monkeypatch):
     (directory / 'a.txt').write_text('标题\n游戏｜HK100', encoding='utf-8')
     (directory / 'b.txt').write_text('标题\n游戏｜HK100\n另一游戏｜HK200', encoding='utf-8')
     (directory / 'manifest.json').write_text('[{"path":"a.txt","date":"2026-11-15"},{"path":"b.txt","date":"2026-11-15"}]', encoding='utf-8')
-    monkeypatch.setattr(memory_cli, 'read_test_catalog', lambda values: [])
+    monkeypatch.setattr(memory_cli, 'read_catalog', lambda values: [])
     result = memory_cli.run(directory / 'manifest.json', directory / 'out', values={})
     assert len(result['notes']) == 2
     text = capture.getvalue()

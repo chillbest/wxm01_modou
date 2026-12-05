@@ -154,7 +154,7 @@ def test_source_shared_by_catalog_alias_and_quote_and_distinct_between_batches()
         commit_rows(c, [r], review_batch_id='12345678', batch_created_at=created)
         assert c.scalar(select(func.count()).select_from(DataSource)) == 1
         source = c.execute(select(DataSource.__table__)).mappings().one()
-        assert source['recorded_at'].replace(tzinfo=timezone.utc) == datetime.fromisoformat(created)
+        assert source['parse_at'].replace(tzinfo=timezone.utc) == datetime.fromisoformat(created)
         r['quote']['lowprice_cny'] = '80'
         commit_rows(c, [r], review_batch_id='abcdef01', batch_created_at=created)
         assert c.scalar(select(func.count()).select_from(DataSource)) == 2
@@ -195,6 +195,7 @@ assert.equal(candidateYear({date:'2026-05-22'}),'2026');
 assert.equal(candidateYear({infobox:[{key:'发行日期',value:'2026年5月22日'}]}),'2026');
 assert.equal(candidateYear({}), '');
 assert.equal(batchLabel({state:'ready',filename:'demo.txt',imported_count:1,total_rows:20}),'入库1/20：《demo.txt》');
+assert.equal(batchLabel({state:'ready',filename:'demo.txt',imported_count:20,total_rows:20,fully_imported:true}),'完全入库20条：《demo.txt》');
 assert.equal(batchLabel({state:'queued',filename:'demo.txt'}),'排队中：《demo.txt》');
 assert.equal(batchLabel({state:'reviewable',filename:'demo.txt',imported_count:1}),'入库1/解析中：《demo.txt》');
 """

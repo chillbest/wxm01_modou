@@ -22,6 +22,25 @@ def test_final_price(tail, method):
     assert item.lowprice_method == method
 
 
+@pytest.mark.parametrize("section", ["实时新增", "福8-80区"])
+def test_digital_coupon_in_price_tail(section):
+    item = parse("🔹空洞骑士丝之歌｜🇺🇳159｜8.3数码", section, log_results=False)
+    assert item.region == "海外版"
+    assert item.lowprice_cny == Decimal("159")
+    assert item.lowprice_method == "8.3折减100数码券"
+    assert "未识别的行尾说明" not in item.issues
+
+
+@pytest.mark.parametrize("marker", ["🐴", ""])
+def test_monthly_card_coupon_in_price_tail(marker):
+    item = parse(f"🔹给他很多爱｜{marker}🇭🇰486｜月卡券", log_results=False)
+    assert item.raw_name == "给他很多爱"
+    assert item.region == "港版"
+    assert item.lowprice_cny == Decimal("486")
+    assert item.lowprice_method == "月卡券"
+    assert "未识别的行尾说明" not in item.issues
+
+
 def test_history_and_edition():
     item = parse("🔸羊蹄山之魂完全版｜🇭🇰265｜史低257", "福8-80区")
     assert item.edition == "完全版"

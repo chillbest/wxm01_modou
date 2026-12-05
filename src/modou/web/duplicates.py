@@ -6,6 +6,21 @@ from ..models import GameProductConfig, PriceRecord
 from ..web_review import eligibility_errors
 
 
+class AmbiguousProduct(ValueError):
+    def __init__(self):
+        super().__init__('本地存在多个相同GPC，请先确认对应的商品记录')
+
+
+def unique_product(conn, row):
+    final, quote = row['final'], row['quote']
+    if not quote.get('platform') or not (final.get('bangumi_id') or final.get('outlink')):
+        return None
+    matches = product_matches(conn, row)
+    if len(matches) > 1:
+        raise AmbiguousProduct()
+    return matches[0] if matches else None
+
+
 class SimilarProducts(ValueError):
     def __init__(self, conflicts):
         super().__init__('game_product_config表内已经存在相似数据，是否还要插入。')

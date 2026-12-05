@@ -86,7 +86,7 @@ def test_parse_timing_measures_only_actual_execution(tmp_path,monkeypatch,fails)
         on_row(row())
         return [row()]
     monkeypatch.setattr(service,'build_review',build)
-    monkeypatch.setattr(service,'prepare_row',lambda r,_:r)
+    monkeypatch.setattr(service,'prepare_bound_row',lambda r,_:r)
     monkeypatch.setattr(service,'refresh_duplicates',lambda batch:None)
     service.parse_job(store,b['id'],tmp_path/'test.txt',tmp_path)
     saved=store.read(b['id'])

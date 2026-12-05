@@ -15,6 +15,13 @@ def test_direct_purchase_and_optional_fields_are_eligible():
     assert eligibility_errors(complete()) == []
 
 
+@pytest.mark.parametrize('method', ['8.3折减100数码券', '月卡券'])
+def test_coupon_is_eligible_for_approval(method):
+    row = complete()
+    row['quote']['lowprice_method'] = method
+    assert eligibility_errors(row) == []
+
+
 @pytest.mark.parametrize('field,value', [('type', None), ('bangumi_main', None), ('bangumi_main', 'https://bgm.tv/subject/4')])
 def test_unknown_product_fields_block_approval(field, value):
     row = complete()

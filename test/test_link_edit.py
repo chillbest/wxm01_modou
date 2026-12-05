@@ -12,6 +12,11 @@ from test_web_batches import tmp_path
 URL = 'https://gamefaqs.gamespot.com/ps5/123-elden-ring'
 
 
+@pytest.fixture(autouse=True)
+def isolated_product_lookup(monkeypatch):
+    monkeypatch.setattr('modou.web.candidate_pick.hydrate_candidate', lambda candidate, platform: candidate)
+
+
 def test_vgcollect_manual_link_display_eligibility_and_import(tmp_path, monkeypatch):
     from sqlalchemy import create_engine, select
     from modou.models import Base, GameProductConfig
@@ -233,6 +238,23 @@ def test_manual_link_does_not_trigger_legacy_english_autofill():
     b = {'state':'ready','rows':[r]}
     save_manual_gamefaqs(b, 0, URL, '手填')
     assert public_batch(b)['rows'][0]['final']['name_en'] is None
+
+
+def test_manual_link_checks_catalog_and_preserves_entered_display_name(monkeypatch):
+    from modou.web import candidate_pick as picks
+    draft = row()
+    existing = dict(draft['final'], gpc_id=20, bangumi_id=None, outlink=URL,
+                    name_en='Catalog Title', display_name='旧显示名')
+    def lookup(candidate, platform):
+        assert candidate['outlink'] == URL and platform == 'PS5'
+        return existing
+
+    monkeypatch.setattr(picks, 'hydrate_candidate', lookup)
+    picks.save_manual_gamefaqs({'state': 'ready', 'rows': [draft]}, 0, URL, '人工显示名')
+    assert draft['final']['gpc_id'] == 20
+    assert draft['final']['name_en'] == 'Catalog Title'
+    assert draft['final']['display_name'] == '人工显示名'
+    assert draft['gpc_baseline']['display_name'] == '旧显示名'
 
 
 @pytest.mark.parametrize('title,expected', [

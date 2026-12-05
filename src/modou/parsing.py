@@ -150,6 +150,9 @@ def parse_note(text: str, *, published_date: date | None = None,
                             event("AI辅助失败原因", reason=failure_reason(exc))
                     item.issues.append("AI辅助失败")
         price_text = parts[1].strip()
+        notes = [part.split("#", 1)[0].strip() for part in parts[2:]]
+        if "月卡券" in notes:
+            price_text = price_text.removeprefix("🐴").strip()
         for flag, region in REGIONS.items():
             if price_text.startswith(flag):
                 item.region = region
@@ -172,8 +175,7 @@ def parse_note(text: str, *, published_date: date | None = None,
             item.lowprice_method = "福袋8折减80"
         elif "积/v3" in section:
             item.lowprice_method = "积/v3"
-        for note in parts[2:]:
-            note = note.split("#", 1)[0].strip()
+        for note in notes:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", note):
                 try:
                     item.lowprice_date = date.fromisoformat(note)
@@ -181,6 +183,10 @@ def parse_note(text: str, *, published_date: date | None = None,
                     item.lowprice_date = None
                     item.issues.append("正文日期无效")
                 item.notes.append(note)
+            elif note == "8.3数码":
+                item.lowprice_method = "8.3折减100数码券"
+            elif note == "月卡券":
+                item.lowprice_method = note
             elif re.fullmatch(r"(?:凑|积)-\d+", note):
                 item.lowprice_method = note
             elif note:
